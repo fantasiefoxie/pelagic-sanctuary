@@ -1,0 +1,57 @@
+import { defineConfig, type Plugin } from 'vite';
+
+function minimalPwa(): Plugin {
+  return {
+    name: 'pelagic-minimal-pwa',
+    apply: 'build',
+    generateBundle(_options, bundle) {
+      const assets = Object.keys(bundle).filter((name) => !name.endsWith('.map'));
+      const precache = ['./', './index.html', ...assets.map((name) => `./${name}`)];
+      const manifest = {
+        name: 'Pelagic Sanctuary',
+        short_name: 'Pelagic',
+        description: 'An open ocean to be small in.',
+        start_url: './',
+        scope: './',
+        display: 'standalone',
+        orientation: 'any',
+        theme_color: '#04222e',
+        background_color: '#041d27',
+        icons: [{ src: './icon.svg', sizes: 'any', type: 'image/svg+xml', purpose: 'any maskable' }],
+      };
+      this.emitFile({ type: 'asset', fileName: 'manifest.webmanifest', source: JSON.stringify(manifest, null, 2) });
+      const sw = `const CACHE='pelagic-v1';const FILES=${JSON.stringify(precache)};self.addEventListener('install',e=>{e.waitUntil(caches.open(CACHE).then(c=>c.addAll(FILES)).then(()=>self.skipWaiting()))});self.addEventListener('activate',e=>{e.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(k=>k!==CACHE).map(k=>caches.delete(k)))).then(()=>self.clients.claim()))});self.addEventListener('fetch',e=>{if(e.request.method!=='GET')return;e.respondWith(caches.match(e.request).then(r=>r||fetch(e.request).then(res=>{const copy=res.clone();caches.open(CACHE).then(c=>c.put(e.request,copy));return res}).catch(()=>caches.match('./index.html')))}));
+`;
+      this.emitFile({ type: 'asset', fileName: 'sw.js', source: sw });
+    },
+    transformIndexHtml(html) {
+      return {
+        html,
+        tags: [
+          { tag: 'link', attrs: { rel: 'manifest', href: './manifest.webmanifest' }, injectTo: 'head' },
+          { tag: 'meta', attrs: { name: 'theme-color', content: '#04222e' }, injectTo: 'head' },
+        ],
+      };
+    },
+  };
+}
+
+export default defineConfig({
+  base: './',
+  plugins: [minimalPwa()],
+  build: {
+    target: 'es2022',
+    chunkSizeWarningLimit: 1600,
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          three: ['three'],
+        },
+      },
+    },
+  },
+  server: {
+    host: '0.0.0.0',
+    port: 5173,
+  },
+});

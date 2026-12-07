@@ -1,0 +1,346 @@
+import type { Scales, Zone } from '../data/types';
+import { Rng } from './rng';
+import { clamp } from '../util/math';
+
+interface Voice {
+  oscillator: OscillatorNode;
+  gain: GainNode;
+}
+
+export class AudioEngine {
+  private ctx: AudioContext | null = null;
+  private master: GainNode | null = null;
+  private music: GainNode | null = null;
+  private sfx: GainNode | null = null;
+  private wet: GainNode | null = null;
+  private wash: GainNode | null = null;
+  private washOsc: AudioBufferSourceNode | null = null;
+  private voices = new Set<Voice>();
+  private nextBeatTime = 0;
+  private beat = 0;
+  private zone: Zone = 'reef';
+  private muted = false;
+  private paused = false;
+  private intensity = 1;
+  private volumeMaster = 1;
+  private volumeMusic = 1;
+  private volumeSfx = 1;
+  private rng = new Rng(4242);
+  private started = false;
+  sfxCount = 0;
+
+  constructor(private scales: Scales) {}
+
+  get isReady(): boolean {
+    return this.started;
+  }
+
+  start(): void {
+    if (this.started) return;
+    const Ctor = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!Ctor) return;
+    this.started = true;
+    const ctx = new Ctor();
+    this.ctx = ctx;
+    this.master = ctx.createGain();
+    this.master.gain.value = this.muted ? 0 : 0.55 * this.volumeMaster;
+    this.master.connect(ctx.destination);
+
+    const convolver = ctx.createConvolver();
+    const length = Math.floor(ctx.sampleRate * 1.8);
+    const impulse = ctx.createBuffer(2, length, ctx.sampleRate);
+    for (let channel = 0; channel < 2; channel += 1) {
+      const data = impulse.getChannelData(channel);
+      for (let i = 0; i < length; i += 1) {
+        const decay = Math.pow(1 - i / length, 2.8);
+        data[i] = (this.rng.next() * 2 - 1) * decay * 0.5;
+      }
+    }
+    convolver.buffer = impulse;
+    this.wet = ctx.createGain();
+    this.wet.gain.value = 0.32 * this.volumeMaster * Math.max(this.volumeMusic, this.volumeSfx);
+    this.wet.connect(convolver);
+    convolver.connect(this.master);
+
+    this.music = ctx.createGain();
+    this.music.gain.value = 0.5 * this.volumeMusic;
+    this.music.connect(this.master);
+    this.music.connect(this.wet);
+    this.sfx = ctx.createGain();
+    this.sfx.gain.value = 0.7 * this.volumeSfx;
+    this.sfx.connect(this.master);
+    this.sfx.connect(this.wet);
+
+    const noiseLength = Math.floor(ctx.sampleRate * 3);
+    const noise = ctx.createBuffer(1, noiseLength, ctx.sampleRate);
+    const data = noise.getChannelData(0);
+    let brown = 0;
+    for (let i = 0; i < noiseLength; i += 1) {
+      brown = (brown + (this.rng.next() * 2 - 1) * 0.02) * 0.996;
+      data[i] = clamp(brown * 2.4, -1, 1);
+    }
+    const source = ctx.createBufferSource();
+    source.buffer = noise;
+    source.loop = true;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.value = 620;
+    this.wash = ctx.createGain();
+    this.wash.gain.value = 0.12 * this.volumeMaster * Math.max(0.35, this.volumeMusic);
+    source.connect(filter);
+    filter.connect(this.wash);
+    this.wash.connect(this.master);
+    source.start();
+    this.washOsc = source;
+
+    const lfo = ctx.createOscillator();
+    lfo.frequency.value = 0.09;
+    const lfoGain = ctx.createGain();
+    lfoGain.gain.value = 0.05;
+    lfo.connect(lfoGain);
+    lfoGain.connect(this.wash.gain);
+    lfo.start();
+    this.voices.add({ oscillator: lfo, gain: lfoGain });
+
+    this.nextBeatTime = ctx.currentTime + 0.12;
+    void ctx.resume();
+  }
+
+  setZone(zone: Zone): void {
+    this.zone = zone;
+    if (this.wash && this.ctx) {
+      const base = zone === 'deep' ? 0.18 : zone === 'polar' ? 0.14 : 0.11;
+      this.wash.gain.setTargetAtTime(base * this.volumeMaster * Math.max(0.35, this.volumeMusic), this.ctx.currentTime, 1.2);
+    }
+  }
+
+  setMuted(muted: boolean): void {
+    this.muted = muted;
+    if (this.master && this.ctx) {
+      this.master.gain.setTargetAtTime(muted ? 0 : 0.55 * this.volumeMaster, this.ctx.currentTime, 0.15);
+    }
+  }
+
+  get isMuted(): boolean {
+    return this.muted;
+  }
+
+  setIntensity(level: number): void {
+    this.intensity = Math.max(0.5, Math.min(1.6, level));
+    if (this.music && this.ctx && !this.paused) {
+      this.music.gain.setTargetAtTime(0.5 * this.intensity * this.volumeMusic, this.ctx.currentTime, 0.5);
+    }
+  }
+
+  setPaused(paused: boolean): void {
+    this.paused = paused;
+    if (this.music && this.ctx) {
+      this.music.gain.setTargetAtTime(paused ? 0.16 * this.volumeMusic : 0.5 * this.intensity * this.volumeMusic, this.ctx.currentTime, 0.4);
+    }
+  }
+
+  duck(amount = 0.6, duration = 0.35): void {
+    if (!this.music || !this.ctx || this.paused) return;
+    const now = this.ctx.currentTime;
+    const target = 0.5 * this.intensity * this.volumeMusic;
+    this.music.gain.cancelScheduledValues(now);
+    this.music.gain.setTargetAtTime(target * amount, now, 0.04);
+    this.music.gain.setTargetAtTime(target, now + duration, 0.25);
+  }
+
+  setVolumes(master: number, music: number, sfx: number): void {
+    this.volumeMaster = clamp(master, 0, 1);
+    this.volumeMusic = clamp(music, 0, 1);
+    this.volumeSfx = clamp(sfx, 0, 1);
+    if (!this.ctx) return;
+    this.master?.gain.setTargetAtTime(this.muted ? 0 : 0.55 * this.volumeMaster, this.ctx.currentTime, 0.08);
+    if (!this.paused) this.music?.gain.setTargetAtTime(0.5 * this.intensity * this.volumeMusic, this.ctx.currentTime, 0.08);
+    this.sfx?.gain.setTargetAtTime(0.7 * this.volumeSfx, this.ctx.currentTime, 0.08);
+    this.wet?.gain.setTargetAtTime(0.32 * this.volumeMaster * Math.max(this.volumeMusic, this.volumeSfx), this.ctx.currentTime, 0.08);
+    this.wash?.gain.setTargetAtTime(0.12 * this.volumeMaster * Math.max(0.35, this.volumeMusic), this.ctx.currentTime, 0.08);
+  }
+
+  private tone(freq: number, duration: number, type: OscillatorType, gain: number, slide = 0, delay = 0, destination?: AudioNode): void {
+    const ctx = this.ctx;
+    if (!ctx || !destination) return;
+    const at = ctx.currentTime + delay;
+    const oscillator = ctx.createOscillator();
+    const envelope = ctx.createGain();
+    oscillator.type = type;
+    oscillator.frequency.setValueAtTime(Math.max(20, freq), at);
+    if (slide !== 0) oscillator.frequency.exponentialRampToValueAtTime(Math.max(20, freq + slide), at + duration);
+    envelope.gain.setValueAtTime(0.0001, at);
+    envelope.gain.exponentialRampToValueAtTime(Math.max(0.0002, gain), at + Math.min(0.08, duration * 0.3));
+    envelope.gain.exponentialRampToValueAtTime(0.0001, at + duration);
+    oscillator.connect(envelope);
+    envelope.connect(destination);
+    oscillator.start(at);
+    oscillator.stop(at + duration + 0.05);
+    const voice: Voice = { oscillator, gain: envelope };
+    this.voices.add(voice);
+    oscillator.onended = () => {
+      oscillator.disconnect();
+      envelope.disconnect();
+      this.voices.delete(voice);
+    };
+  }
+
+  private noiseBurst(duration: number, gain: number, frequency: number, delay = 0, destination?: AudioNode): void {
+    const ctx = this.ctx;
+    const output = destination ?? this.sfx;
+    if (!ctx || !output) return;
+    const length = Math.max(64, Math.floor(ctx.sampleRate * duration));
+    const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < length; i += 1) data[i] = this.rng.next() * 2 - 1;
+    const source = ctx.createBufferSource();
+    source.buffer = buffer;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.value = frequency;
+    filter.Q.value = 1.4;
+    const envelope = ctx.createGain();
+    const at = ctx.currentTime + delay;
+    envelope.gain.setValueAtTime(gain, at);
+    envelope.gain.exponentialRampToValueAtTime(0.0001, at + duration);
+    source.connect(filter);
+    filter.connect(envelope);
+    envelope.connect(output);
+    source.start(at);
+    source.stop(at + duration + 0.02);
+    source.onended = () => {
+      source.disconnect();
+      filter.disconnect();
+      envelope.disconnect();
+    };
+  }
+
+  update(): void {
+    const ctx = this.ctx;
+    if (!ctx || !this.music || this.paused) return;
+    const bpm = this.scales.bpm[this.zone];
+    const step = 60 / bpm / 2;
+    if (this.nextBeatTime < ctx.currentTime) this.nextBeatTime = ctx.currentTime + 0.02;
+    while (this.nextBeatTime < ctx.currentTime + 0.35) {
+      this.scheduleBeat(this.beat, this.nextBeatTime);
+      this.nextBeatTime += step;
+      this.beat = (this.beat + 1) % 32;
+    }
+  }
+
+  private scheduleBeat(beat: number, at: number): void {
+    const ctx = this.ctx;
+    if (!ctx || !this.music) return;
+    const scale = this.zone === 'deep' ? this.scales.minorPentatonic : this.zone === 'polar' ? this.scales.lydian : this.scales.pentatonic;
+    const root = this.scales.roots[this.zone];
+    const delay = Math.max(0, at - ctx.currentTime);
+    const degree = scale[Math.floor(beat / 2) % scale.length];
+    const octave = beat % 8 === 0 ? 0.5 : 1;
+
+    if (beat % 8 === 0) {
+      const chord = [0, 2, 4].map((index) => scale[index % scale.length]);
+      for (const interval of chord) {
+        this.tone(root * octave * Math.pow(2, interval / 12), 2.8, 'sine', 0.022, 0, delay, this.music);
+      }
+    }
+    if (beat % 4 === 0) {
+      this.tone(root * 0.25 * Math.pow(2, degree / 12), 1.1, 'triangle', 0.07, 0, delay, this.music);
+    }
+    if (beat % 2 === 0 && this.rng.chance(0.62)) {
+      const note = root * 2 * Math.pow(2, degree / 12);
+      this.tone(note, 0.42, 'sine', 0.045, note * 0.004, delay, this.music);
+      this.tone(note * 2.01, 0.2, 'sine', 0.012, 0, delay, this.music);
+    }
+    if (beat % 16 === 12 && this.rng.chance(0.5)) {
+      this.tone(root * 4 * Math.pow(2, degree / 12), 0.7, 'triangle', 0.02, 0, delay, this.music);
+    }
+    if (beat % 8 === 4) {
+      const chord = [0, 3, 7].map((index) => scale[index % scale.length]);
+      for (const [index, interval] of chord.entries()) {
+        this.tone(root * 1.5 * Math.pow(2, interval / 12), 1.6, 'sine', 0.014 * this.intensity, index * 0.012, delay, this.music);
+      }
+    }
+    if (beat % 3 === 1 && this.rng.chance(0.28 * this.intensity)) {
+      const counter = scale[(Math.floor(beat / 3) + 2) % scale.length];
+      this.tone(root * 1.5 * Math.pow(2, counter / 12), 0.9, 'triangle', 0.02 * this.intensity, -root * 0.01, delay, this.music);
+    }
+    if (this.intensity > 1.05 && beat % 2 === 1) {
+      this.noiseBurst(0.055, 0.006 * this.intensity, this.zone === 'deep' ? 900 : 1800, delay, this.music);
+    }
+    if (beat >= 16 && beat % 8 === 2 && this.rng.chance(0.35 * this.intensity)) {
+      this.tone(root * 6 * Math.pow(2, degree / 12), 0.35, 'sine', 0.012 * this.intensity, 0, delay, this.music);
+    }
+  }
+
+  bubble(): void {
+    this.sfxCount += 1;
+    if (!this.sfx || !this.ctx) return;
+    const base = 260 + this.rng.range(-60, 140);
+    this.tone(base, 0.16, 'sine', 0.06, base * 1.7, 0, this.sfx);
+  }
+
+  eat(): void {
+    this.sfxCount += 1;
+    if (!this.sfx) return;
+    this.noiseBurst(0.09, 0.12, 880);
+    this.tone(320, 0.18, 'triangle', 0.08, -140, 0.02, this.sfx);
+  }
+
+  ability(kind: string): void {
+    this.sfxCount += 1;
+    if (!this.sfx) return;
+    const base = kind === 'shock' ? 160 : kind === 'glow' ? 520 : kind === 'sonar' ? 380 : 240;
+    for (let i = 0; i < 4; i += 1) {
+      this.tone(base * Math.pow(1.26, i), 0.5 + i * 0.1, i % 2 === 0 ? 'sine' : 'triangle', 0.045, base * 0.18, i * 0.055, this.sfx);
+    }
+  }
+
+  discover(): void {
+    this.sfxCount += 1;
+    this.duck(0.7, 0.3);
+    if (!this.sfx) return;
+    for (const [index, interval] of [0, 4, 7, 12].entries()) {
+      this.tone(523.25 * Math.pow(2, interval / 12), 0.9, 'sine', 0.05, 0, index * 0.09, this.sfx);
+    }
+  }
+
+  danger(): void {
+    this.sfxCount += 1;
+    this.duck(0.55, 0.45);
+    if (!this.sfx) return;
+    this.tone(110, 0.45, 'sawtooth', 0.035, -35, 0, this.sfx);
+  }
+
+  ui(): void {
+    this.sfxCount += 1;
+    if (!this.sfx) return;
+    this.tone(660, 0.12, 'sine', 0.05, 120, 0, this.sfx);
+  }
+
+  dispose(): void {
+    for (const voice of this.voices) {
+      try {
+        voice.oscillator.stop();
+      } catch {
+        void 0;
+      }
+      voice.oscillator.disconnect();
+      voice.gain.disconnect();
+    }
+    this.voices.clear();
+    try {
+      this.washOsc?.stop();
+    } catch {
+      void 0;
+    }
+    this.washOsc?.disconnect();
+    void this.ctx?.close();
+    this.ctx = null;
+    this.master = null;
+    this.music = null;
+    this.sfx = null;
+    this.wet = null;
+    this.wash = null;
+    this.started = false;
+  }
+}

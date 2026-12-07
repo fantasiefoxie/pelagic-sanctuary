@@ -1,0 +1,58 @@
+{
+  "name": "pelagic-sanctuary",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 0.0.0.0",
+    "build": "npm run piskel && tsc --noEmit && vite build",
+    "piskel": "node tools/generate_piskel.mjs",
+    "typecheck": "tsc --noEmit",
+    "preview": "vite preview --host 0.0.0.0",
+    "catalog": "python3 tools/generate_catalog.py",
+    "smoke": "node scripts/smoke.mjs",
+    "juice-audit": "node scripts/juice-audit.mjs",
+    "playtest": "node scripts/playtest.mjs",
+    "verify": "npm run build && npm run smoke && npm run juice-audit && npm run playtest",
+    "verify:full": "npm run build && npm run smoke && npm run juice-audit -- --all && npm run playtest",
+    "steam:dev": "npm run build && electron steam",
+    "steam:package": "npm run build && node tools/package-steam.mjs"
+  },
+  "dependencies": {
+    "@liminal-hq/undertone": "^0.3.0",
+    "@rexa-developer/tiks": "^0.3.0",
+    "@three.ez/instanced-mesh": "^0.3.16",
+    "@types/stats.js": "^0.17.4",
+    "@zkmake/three-audit": "^0.7.0",
+    "@zkmake/three-meter": "^0.14.0",
+    "@zkmake/three-quality": "^0.1.2",
+    "canvas-confetti": "^1.9.4",
+    "fdir": "^6.5.0",
+    "gsap": "^3.15.1",
+    "idb": "^8.0.4",
+    "postprocessing": "^6.39.6",
+    "quarks.core": "^0.18.0",
+    "roughjs": "^4.6.6",
+    "seeded-random-utilities": "^2.0.1",
+    "simplex-noise": "^4.0.3",
+    "three": "^0.180.0",
+    "three-custom-shader-material": "^6.4.0",
+    "three-mesh-bvh": "^0.10.0",
+    "three.quarks": "^0.18.0",
+    "vanilla-tilt": "^1.8.1",
+    "yuka": "^0.7.8",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@electron/packager": "^20.3.1",
+    "@ne9roni/piskel-cli": "^1.1.1",
+    "@types/three": "^0.180.0",
+    "electron": "^45.5.0",
+    "playwright": "^1.65.1",
+    "typescript": "^5.9.2",
+    "vite": "^7.1.0"
+  },
+  "optionalDependencies": {
+    "steamworks.js": "^0.4.0"
+  }
+}

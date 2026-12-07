@@ -1,0 +1,1072 @@
+import * as THREE from 'three';
+import { ParametricGeometry } from 'three/examples/jsm/geometries/ParametricGeometry.js';
+import type { CreatureDef } from '../data/types';
+import { hasBio } from './biology';
+import { clamp, clamp01 } from '../util/math';
+import pixelSprites from '../data/pixel-sprites.json';
+
+export interface CreatureRig {
+  root: THREE.Group;
+  visual: THREE.Group;
+  update(time: number, dt: number, speed: number, turn: number): void;
+  setGlow(level: number): void;
+  setTransparency(level: number): void;
+  setAlert(level: number): void;
+  setScale(scale: number): void;
+  setSpriteMode(enabled: boolean): void;
+  dispose(): void;
+}
+
+interface Parts {
+  visual: THREE.Group;
+  tail?: THREE.Object3D;
+  fluke?: THREE.Object3D;
+  fins: THREE.Object3D[];
+  wings: THREE.Object3D[];
+  segments: THREE.Object3D[];
+  arms: THREE.Object3D[];
+  tentacles: THREE.Object3D[];
+  legs: THREE.Object3D[];
+  glow: THREE.Mesh[];
+  bodyMeshes: THREE.Mesh[];
+  phase: number;
+}
+
+const UNIT_SPHERE = new THREE.SphereGeometry(1, 14, 10);
+const UNIT_CONE = new THREE.ConeGeometry(1, 1, 5, 1);
+const SHARED_GEOMETRIES = new Set<THREE.BufferGeometry>([UNIT_SPHERE, UNIT_CONE]);
+const spriteMaterials = new Map<string, THREE.SpriteMaterial>();
+const spriteRigs = new Set<{ rig: CreatureRig; sprite: THREE.Sprite }>();
+let spriteMode = true;
+
+function spriteAspect(body: string): number {
+  const url = pixelSprites[body as keyof typeof pixelSprites] ?? pixelSprites.fish;
+  const base64 = url.split(',')[1];
+  if (!base64) return 1.4;
+  const bytes = atob(base64);
+  const width = bytes.charCodeAt(16) * 0x1000000 + bytes.charCodeAt(17) * 0x10000 + bytes.charCodeAt(18) * 0x100 + bytes.charCodeAt(19);
+  const height = bytes.charCodeAt(20) * 0x1000000 + bytes.charCodeAt(21) * 0x10000 + bytes.charCodeAt(22) * 0x100 + bytes.charCodeAt(23);
+  return width > 0 && height > 0 ? width / height : 1.4;
+}
+
+function spriteMaterial(body: string): THREE.SpriteMaterial {
+  const cached = spriteMaterials.get(body);
+  if (cached) return cached;
+  const url = pixelSprites[body as keyof typeof pixelSprites] ?? pixelSprites.fish;
+  const texture = new THREE.TextureLoader().load(url, () => {
+    const image = texture.image as { width?: number; height?: number } | undefined;
+    if (image?.width && image.height) material.userData.aspect = image.width / image.height;
+    material.needsUpdate = true;
+  });
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.magFilter = THREE.NearestFilter;
+  texture.minFilter = THREE.NearestFilter;
+  const material = new THREE.SpriteMaterial({ map: texture, transparent: false, alphaTest: 0.5, depthTest: true, depthWrite: true });
+  material.userData.aspect = spriteAspect(body);
+  spriteMaterials.set(body, material);
+  return material;
+}
+
+export function setCreatureSpriteMode(enabled: boolean): void {
+  spriteMode = enabled;
+  for (const entry of spriteRigs) entry.rig.setSpriteMode(enabled);
+}
+
+function ellipsoid(rx: number, ry: number, rz: number, material: THREE.Material, position: THREE.Vector3): THREE.Mesh {
+  const mesh = new THREE.Mesh(UNIT_SPHERE, material);
+  mesh.scale.set(rx, ry, rz);
+  mesh.position.copy(position);
+  return mesh;
+}
+
+function cone(radius: number, height: number, material: THREE.Material, position: THREE.Vector3, rotation = new THREE.Euler()): THREE.Mesh {
+  const mesh = new THREE.Mesh(UNIT_CONE, material);
+  mesh.scale.set(radius, height, radius);
+  mesh.position.copy(position);
+  mesh.rotation.copy(rotation);
+  return mesh;
+}
+
+function blade(width: number, length: number, material: THREE.Material, position: THREE.Vector3, rotation = new THREE.Euler()): THREE.Mesh {
+  const shape = new THREE.Shape();
+  shape.moveTo(0, 0);
+  shape.quadraticCurveTo(width * 0.55, length * 0.55, width * 0.12, length);
+  shape.quadraticCurveTo(-width * 0.25, length * 0.5, 0, 0);
+  const geometry = new THREE.ShapeGeometry(shape, 8);
+  const mesh = new THREE.Mesh(geometry, material);
+  mesh.position.copy(position);
+  mesh.rotation.copy(rotation);
+  return mesh;
+}
+
+function tube(points: THREE.Vector3[], radius: number, material: THREE.Material, tubular = 12): THREE.Mesh {
+  const curve = new THREE.CatmullRomCurve3(points);
+  return new THREE.Mesh(new THREE.TubeGeometry(curve, tubular, radius, 5, false), material);
+}
+
+function v(x: number, y: number, z: number): THREE.Vector3 {
+  return new THREE.Vector3(x, y, z);
+}
+
+type HullProfile = (u: number) => number;
+
+function hull(length: number, height: number, width: number, profile: HullProfile, material: THREE.Material, position = v(0, 0, 0)): THREE.Mesh {
+  const geometry = new ParametricGeometry((u, vv, target) => {
+    const radius = Math.max(0.01, profile(u));
+    const theta = vv * Math.PI * 2;
+    target.set((u - 0.5) * length, Math.sin(theta) * height * radius, Math.cos(theta) * width * radius);
+  }, 16, 10);
+  const mesh = new THREE.Mesh(geometry, material);
+  mesh.position.copy(position);
+  return mesh;
+}
+
+const fishProfile: HullProfile = (u) => Math.sin(Math.PI * (0.06 + 0.88 * u)) * (0.28 + 0.72 * u);
+const deepFishProfile: HullProfile = (u) => Math.sin(Math.PI * (0.04 + 0.92 * u)) * (0.3 + 0.7 * u);
+const sharkProfile: HullProfile = (u) => Math.sin(Math.PI * (0.03 + 0.94 * u)) * (0.2 + 0.8 * u);
+const whaleProfile: HullProfile = (u) => Math.sin(Math.PI * (0.03 + 0.94 * u)) * (0.82 - 0.42 * u);
+const dolphinProfile: HullProfile = (u) => Math.sin(Math.PI * (0.04 + 0.93 * u)) * (0.34 + 0.66 * u);
+
+function mark(material: THREE.Material, positions: THREE.Vector3[], radius: number, group: THREE.Group): void {
+  for (const position of positions) group.add(ellipsoid(radius, radius, radius * 0.45, material, position));
+}
+
+function bodySurface(def: CreatureDef, x: number, yFraction: number, side: number): THREE.Vector3 {
+  const name = def.name.toLowerCase();
+  if (def.body === 'fish') {
+    const deep = /clownfish|angelfish|butterflyfish|damselfish|discus|gourami|goldfish|puffer|triggerfish/.test(name);
+    const long = /needlefish|gar|pipefish|sailfish|marlin|swordfish|barracuda/.test(name);
+    return hullSurface(2.05, deep ? 0.66 : long ? 0.34 : 0.5, deep ? 0.2 : 0.34, deep ? deepFishProfile : long ? sharkProfile : fishProfile, x, side, yFraction);
+  }
+  if (def.body === 'shark') {
+    const whaleShark = /whale shark/.test(name);
+    return hullSurface(3.0, whaleShark ? 0.6 : 0.5, whaleShark ? 0.62 : 0.48, sharkProfile, x, side, yFraction);
+  }
+  if (def.body === 'whale') {
+    const sperm = /sperm whale/.test(name);
+    return hullSurface(sperm ? 3.8 : 4.4, sperm ? 0.85 : 0.78, sperm ? 0.86 : 0.8, whaleProfile, x, side, yFraction);
+  }
+  if (def.body === 'dolphin') {
+    const orca = /orca|killer whale/.test(name);
+    return hullSurface(3.1, orca ? 0.62 : 0.5, orca ? 0.56 : 0.44, dolphinProfile, x, side, yFraction);
+  }
+  const yf = clamp(yFraction, -0.95, 0.95);
+  const zf = Math.sqrt(Math.max(0.01, 1 - yf * yf));
+  return v(x, 0.42 * yf, 0.42 * zf * side);
+}
+
+function hullSurface(length: number, height: number, width: number, profile: HullProfile, x: number, side: number, yFraction = 0.2): THREE.Vector3 {
+  const u = clamp01(x / length + 0.5);
+  const radius = Math.max(0.01, profile(u));
+  const yf = clamp(yFraction, -0.95, 0.95);
+  const zf = Math.sqrt(Math.max(0.01, 1 - yf * yf));
+  return v(x, height * radius * yf, width * radius * zf * side);
+}
+
+function bandOnHull(material: THREE.Material, length: number, height: number, width: number, profile: HullProfile, x: number, group: THREE.Group): void {
+  const u = clamp01(x / length + 0.5);
+  const radius = Math.max(0.01, profile(u));
+  const points = [0, Math.PI / 2, Math.PI, Math.PI * 1.5, Math.PI * 2].map((angle) => v(
+    x,
+    height * radius * Math.sin(angle),
+    width * radius * Math.cos(angle),
+  ));
+  group.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(points), 14, 0.026, 4, false), material));
+}
+
+export function buildCreature(def: CreatureDef): CreatureRig {
+  const root = new THREE.Group();
+  const visual = new THREE.Group();
+  root.add(visual);
+  const colors = def.colors;
+  const translucent = def.traits.includes('translucent') || def.body === 'jelly';
+  const roughness = def.traits.includes('armored') ? 0.56 : def.traits.includes('soft') || translucent ? 0.42 : 0.82;
+  const metalness = def.traits.includes('armored') ? 0.14 : 0.04;
+  const makeMaterial = (color: string, emissive = 0): THREE.MeshStandardMaterial => new THREE.MeshStandardMaterial({
+    color,
+    roughness,
+    metalness,
+    flatShading: true,
+    emissive: new THREE.Color(color),
+    emissiveIntensity: emissive,
+    transparent: translucent,
+    opacity: translucent ? 0.72 : 1,
+    side: THREE.DoubleSide,
+  });
+  const bodyMat = makeMaterial(colors[0], def.traits.includes('bioluminescent') ? 0.25 : 0);
+  const bellyMat = makeMaterial(colors[1]);
+  const accentMat = makeMaterial(colors[2], def.traits.includes('bioluminescent') ? 0.35 : 0);
+  const eyeMat = new THREE.MeshStandardMaterial({ color: '#f7f4e8', roughness: 0.4, emissive: '#33474b', emissiveIntensity: 0.18 });
+  const pupilMat = new THREE.MeshStandardMaterial({ color: '#15252c', roughness: 0.25 });
+  const glowMat = new THREE.MeshStandardMaterial({
+    color: colors[2],
+    emissive: new THREE.Color(colors[2]),
+    emissiveIntensity: 0.6,
+    transparent: true,
+    opacity: 0.86,
+    roughness: 0.4,
+  });
+  const materials: THREE.Material[] = [bodyMat, bellyMat, accentMat, eyeMat, pupilMat, glowMat];
+  const parts: Parts = { visual, fins: [], wings: [], segments: [], arms: [], tentacles: [], legs: [], glow: [], bodyMeshes: [], phase: def.size * 0.7 };
+
+  const eyes = (x: number, y: number, z: number, size: number): void => {
+    for (const side of [-1, 1]) {
+      const eye = ellipsoid(size, size, size * 0.55, eyeMat, v(x, y, z * side));
+      const pupil = ellipsoid(size * 0.5, size * 0.55, size * 0.3, pupilMat, v(x + size * 0.55, y, z * side + side * size * 0.18));
+      visual.add(eye, pupil);
+    }
+  };
+
+  const glowDot = (position: THREE.Vector3, radius: number): void => {
+    const mesh = ellipsoid(radius, radius, radius, glowMat, position);
+    parts.glow.push(mesh);
+    visual.add(mesh);
+  };
+
+  buildBody(def, visual, parts, { bodyMat, bellyMat, accentMat, eyeMat, pupilMat, glowMat }, eyes, glowDot);
+  addBioAnatomy(visual, def, materials, parts, { bodyMat, bellyMat, accentMat }, glowDot, (x, yf, side) => bodySurface(def, x, yf, side));
+
+  const glowBase = def.traits.includes('bioluminescent') ? 0.7 : 0.05;
+  let glowLevel = glowBase;
+  let alert = 0;
+  let baseScale = 1;
+  const baseOpacity = materials.map((material) => (material as THREE.MeshStandardMaterial).opacity);
+  const transparentState = materials.map((material) => (material as THREE.MeshStandardMaterial).transparent);
+
+  const spriteMat = spriteMaterial(def.body).clone();
+  const sprite = new THREE.Sprite(spriteMat);
+  const span = clamp(0.9 + def.size * 0.45, 1.1, 3.6);
+  let spriteAlpha = 1;
+  let spriteGlow = 0;
+  let spriteAlert = 0;
+  let spriteTransparent = false;
+  const applySpriteScale = (): void => {
+    const aspect = Number(spriteMat.userData.aspect) || 1.4;
+    sprite.scale.set(span, span / aspect, 1);
+  };
+  const applySpriteState = (): void => {
+    const transparent = spriteAlpha < 0.99;
+    spriteMat.opacity = spriteAlpha;
+    if (transparent !== spriteTransparent) {
+      spriteTransparent = transparent;
+      spriteMat.transparent = transparent;
+      spriteMat.depthWrite = !transparent;
+      spriteMat.alphaTest = transparent ? 0.02 : 0.5;
+      spriteMat.needsUpdate = true;
+    }
+    const brightness = 1 + spriteGlow * 0.22 + spriteAlert * 0.06;
+    spriteMat.color.setRGB(brightness, brightness - spriteAlert * 0.04, brightness - spriteAlert * 0.09);
+  };
+  applySpriteScale();
+  applySpriteState();
+  sprite.visible = spriteMode;
+  visual.visible = !spriteMode;
+  root.add(sprite);
+
+  const rig: CreatureRig = {
+    root,
+    visual,
+    setGlow(level: number): void {
+      glowLevel = glowBase + clamp01(level) * 1.6;
+      spriteGlow = clamp01(level);
+      applySpriteState();
+      for (const mesh of parts.glow) {
+        const material = mesh.material as THREE.MeshStandardMaterial;
+        material.emissiveIntensity = glowLevel;
+      }
+      bodyMat.emissiveIntensity = (def.traits.includes('bioluminescent') ? 0.2 : 0) + glowLevel * 0.16;
+      accentMat.emissiveIntensity = (def.traits.includes('bioluminescent') ? 0.3 : 0) + glowLevel * 0.2;
+    },
+    setTransparency(level: number): void {
+      const fade = 1 - clamp01(level) * 0.62;
+      spriteAlpha = fade;
+      applySpriteState();
+      for (const [index, material] of materials.entries()) {
+        const standard = material as THREE.MeshStandardMaterial;
+        const opacity = (baseOpacity[index] ?? 1) * fade;
+        const transparent = opacity < 0.99;
+        standard.opacity = opacity;
+        standard.depthWrite = opacity > 0.9;
+        if (transparent !== transparentState[index]) {
+          transparentState[index] = transparent;
+          standard.transparent = transparent;
+          standard.needsUpdate = true;
+        }
+      }
+    },
+    setAlert(level: number): void {
+      alert = clamp01(level);
+      spriteAlert = alert;
+      applySpriteState();
+    },
+    setScale(scale: number): void {
+      baseScale = clamp(scale, 0.05, 6);
+      root.scale.setScalar(baseScale);
+    },
+    update(time: number, dt: number, speed: number, turn: number): void {
+      const motion = clamp01(speed);
+      const t = time + parts.phase;
+      const wag = def.body === 'whale' || def.body === 'dolphin' || def.body === 'seal' || def.body === 'penguin';
+      const axis: 'x' | 'y' = wag ? 'x' : 'y';
+      const effort = 0.45 + motion * 0.75;
+      let pulseX = 1;
+      let pulseY = 1;
+      let pulseZ = 1;
+
+      switch (def.movement) {
+        case 'thunniform': {
+          if (parts.tail) parts.tail.rotation[axis] = Math.sin(t * 7.5 * effort) * (0.22 + motion * 0.24);
+          for (const [index, fin] of parts.fins.entries()) fin.rotation.z = Math.sin(t * 2.4 + index) * 0.06;
+          visual.rotation.z = Math.sin(t * 7.5 * effort - 0.7) * 0.035 * motion;
+          break;
+        }
+        case 'undulate': {
+          if (parts.tail) parts.tail.rotation[axis] = Math.sin(t * 6.4 * effort) * (0.3 + motion * 0.32);
+          for (const [index, segment] of parts.segments.entries()) {
+            segment.rotation[axis] = Math.sin(t * 6.4 * effort - index * 0.55) * (0.06 + motion * 0.1);
+          }
+          visual.rotation.y = Math.sin(t * 3.1) * 0.025 * (0.3 + motion);
+          break;
+        }
+        case 'anguilliform': {
+          for (const [index, segment] of parts.segments.entries()) {
+            const wave = Math.sin(t * 5.1 * effort - index * 0.78);
+            segment.rotation.y = wave * (0.14 + motion * 0.2);
+            segment.position.z = wave * (0.03 + index * 0.006);
+          }
+          if (parts.tail) parts.tail.rotation.y = Math.sin(t * 5.1 * effort - parts.segments.length * 0.78) * 0.34;
+          break;
+        }
+        case 'pulsing': {
+          const bell = 1 + Math.sin(t * 2.9 * effort) * (0.11 + motion * 0.09);
+          pulseX = 1 / Math.sqrt(bell);
+          pulseY = bell;
+          pulseZ = 1 / Math.sqrt(bell);
+          for (const [index, tentacle] of parts.tentacles.entries()) {
+            tentacle.rotation.x = Math.sin(t * 2.9 * effort - 0.6 + index * 0.12) * 0.2;
+            tentacle.rotation.z = Math.cos(t * 2.0 + index * 0.4) * 0.14;
+          }
+          break;
+        }
+        case 'jet': {
+          const pulse = 1 + Math.sin(t * 3.8 * effort) * 0.13;
+          if (parts.tail) parts.tail.scale.set(pulse, 1 / Math.sqrt(pulse), 1 / Math.sqrt(pulse));
+          for (const [index, arm] of parts.arms.entries()) {
+            arm.rotation.y = Math.sin(t * 3.4 + index * 0.7) * (0.16 + motion * 0.2);
+            arm.rotation.z = Math.cos(t * 2.6 + index * 0.5) * 0.12;
+          }
+          for (const [index, tentacle] of parts.tentacles.entries()) {
+            tentacle.rotation.y = Math.sin(t * 2.4 + index) * 0.24;
+          }
+          break;
+        }
+        case 'gliding': {
+          for (const [index, wing] of parts.wings.entries()) {
+            const side = index === 0 ? 1 : -1;
+            wing.rotation.x = Math.sin(t * 1.9 * effort + index * Math.PI) * (0.2 + motion * 0.18) * side;
+          }
+          if (parts.tail) parts.tail.rotation.y = Math.sin(t * 1.3) * 0.14;
+          visual.position.y = Math.sin(t * 1.9) * 0.09;
+          break;
+        }
+        case 'paddling': {
+          if (parts.tail) parts.tail.rotation.x = Math.sin(t * 3.2 * effort) * (0.24 + motion * 0.18);
+          for (const [index, fin] of parts.fins.entries()) {
+            if (def.body === 'turtle') {
+              fin.rotation.y = Math.sin(t * 3.0 * effort + index * 1.6) * (0.3 + motion * 0.36);
+              fin.rotation.z = Math.cos(t * 3.0 * effort + index * 1.6) * 0.18;
+            } else {
+              fin.rotation.x = Math.sin(t * 3.0 * effort + (index % 2) * Math.PI) * (0.16 + motion * 0.24);
+            }
+          }
+          break;
+        }
+        case 'walking': {
+          for (const [index, leg] of parts.legs.entries()) {
+            leg.rotation.y = Math.sin(t * 6 * effort + index * 1.1) * (0.12 + motion * 0.34);
+          }
+          visual.position.y = Math.abs(Math.sin(t * 6 * effort)) * 0.06 * motion;
+          break;
+        }
+        case 'crawling': {
+          for (const [index, segment] of parts.segments.entries()) {
+            segment.position.y = Math.sin(t * 2.6 + index * 0.6) * 0.045;
+          }
+          visual.rotation.z = Math.sin(t * 1.4) * 0.04;
+          break;
+        }
+        default: {
+          visual.position.y = Math.sin(t * 1.3) * 0.12;
+          visual.rotation.z = Math.sin(t * 0.8) * 0.09 + turn * 0.12;
+          for (const [index, tentacle] of parts.tentacles.entries()) {
+            tentacle.rotation.z = Math.sin(t * 1.7 + index * 0.5) * 0.16;
+          }
+          break;
+        }
+      }
+
+      visual.rotation.x += (alert * 0.08 - visual.rotation.x) * Math.min(1, (dt || 0.016) * 4);
+      visual.scale.set(pulseX, pulseY, pulseZ);
+      applySpriteScale();
+    },
+    setSpriteMode(enabled: boolean): void {
+      sprite.visible = enabled;
+      visual.visible = !enabled;
+    },
+    dispose(): void {
+      root.traverse((object) => {
+        const mesh = object as THREE.Mesh;
+        if (!(object instanceof THREE.Sprite) && mesh.geometry && !SHARED_GEOMETRIES.has(mesh.geometry)) mesh.geometry.dispose();
+      });
+        for (const material of materials) material.dispose();
+        spriteMat.dispose();
+        spriteRigs.delete(entry);
+        root.clear();
+      },
+    };
+  const entry = { rig, sprite };
+  spriteRigs.add(entry);
+  return rig;
+}
+
+function addBioAnatomy(
+  visual: THREE.Group,
+  def: CreatureDef,
+  materials: THREE.Material[],
+  parts: Parts,
+  palette: { bodyMat: THREE.Material; bellyMat: THREE.Material; accentMat: THREE.Material },
+  glowDot: (position: THREE.Vector3, radius: number) => void,
+  surface: (x: number, yFraction: number, side: number) => THREE.Vector3,
+): void {
+  const dark = new THREE.MeshStandardMaterial({ color: '#22323a', roughness: 0.85, flatShading: true });
+  const pale = new THREE.MeshStandardMaterial({ color: '#dbe9e4', roughness: 0.7, flatShading: true });
+  materials.push(dark, pale);
+
+  if (hasBio(def, 'electroreception')) {
+    for (let i = 0; i < 6; i += 1) {
+      const side = i % 2 === 0 ? 1 : -1;
+      const porePos = surface(0.72 - i * 0.045, 0.02 + (i % 3) * 0.09, side);
+      porePos.z *= 1.05;
+      visual.add(ellipsoid(0.035, 0.035, 0.02, dark, porePos));
+    }
+  }
+  if (hasBio(def, 'lateral_line')) {
+    for (const side of [-1, 1]) {
+      const line = [surface(-0.9, 0.1, side), surface(-0.2, 0.14, side), surface(0.65, 0.08, side)];
+      for (const point of line) point.z *= 1.05;
+      visual.add(tube(line, 0.014, dark, 10));
+    }
+  }
+  if (hasBio(def, 'chromatophores')) {
+    for (let i = 0; i < 12; i += 1) {
+      const angle = (i / 12) * Math.PI * 2;
+      const cell = ellipsoid(0.07, 0.07, 0.03, i % 3 === 0 ? palette.accentMat : palette.bodyMat,
+        v(Math.cos(angle) * 0.55 - 0.1, Math.sin(angle) * 0.28, 0.34));
+      visual.add(cell);
+    }
+  }
+  if (hasBio(def, 'venom') && def.body !== 'jelly') {
+    for (let i = 0; i < 5; i += 1) {
+      visual.add(cone(0.05, 0.28, dark, v(-0.5 + i * 0.24, 0.48, 0), new THREE.Euler(0, 0, -0.2)));
+    }
+  }
+  if (hasBio(def, 'lure')) {
+    visual.add(tube([v(0.35, 0.35, 0), v(0.75, 0.75, 0), v(1.05, 0.95, 0)], 0.025, dark, 10));
+    glowDot(v(1.08, 0.98, 0), 0.16);
+  }
+  if (hasBio(def, 'bioluminescence')) {
+    for (let i = 0; i < 7; i += 1) glowDot(v(-0.7 + i * 0.22, -0.26, 0.16), 0.045);
+  }
+  if (hasBio(def, 'electric_organ')) {
+    for (const side of [-1, 1]) {
+      const organPos = surface(-0.35, -0.06, side);
+      organPos.z *= 1.04;
+      visual.add(ellipsoid(0.38, 0.22, 0.08, dark, organPos));
+    }
+  }
+  if (hasBio(def, 'salt_glands')) {
+    for (const side of [-1, 1]) {
+      const gland = surface(0.62, 0.14, side);
+      gland.z *= 1.05;
+      visual.add(ellipsoid(0.05, 0.06, 0.04, pale, gland));
+    }
+  }
+  if (hasBio(def, 'male_pregnancy')) {
+    visual.add(ellipsoid(0.28, 0.2, 0.2, palette.bellyMat, v(-0.15, -0.34, 0)));
+  }
+  if (hasBio(def, 'filter_feeding') && (def.body === 'whale' || def.body === 'shark')) {
+    for (let i = 0; i < 8; i += 1) {
+      visual.add(cone(0.02, 0.22, pale, v(1.15, -0.1 - i * 0.015, -0.12 + i * 0.035), new THREE.Euler(0, 0, Math.PI)));
+    }
+  }
+  if (hasBio(def, 'echolocation')) {
+    visual.add(ellipsoid(0.24, 0.2, 0.22, pale, v(0.76, 0.22, 0)));
+  }
+  if (hasBio(def, 'ink')) {
+    visual.add(ellipsoid(0.14, 0.11, 0.12, dark, v(-0.72, -0.12, 0)));
+  }
+  if (hasBio(def, 'ram_ventilation')) {
+    for (let i = 0; i < 5; i += 1) {
+      for (const side of [-1, 1]) {
+        const top = surface(0.5 - i * 0.13, 0.12, side);
+        const bottom = surface(0.48 - i * 0.13, -0.26, side);
+        top.z *= 1.06;
+        bottom.z *= 1.06;
+        visual.add(tube([top, bottom], 0.012, dark, 4));
+      }
+    }
+  }
+  void parts;
+}
+
+interface Palette {
+  bodyMat: THREE.MeshStandardMaterial;
+  bellyMat: THREE.MeshStandardMaterial;
+  accentMat: THREE.MeshStandardMaterial;
+  eyeMat: THREE.Material;
+  pupilMat: THREE.Material;
+  glowMat: THREE.Material;
+}
+
+type EyeFn = (x: number, y: number, z: number, size: number) => void;
+type GlowFn = (position: THREE.Vector3, radius: number) => void;
+
+function buildBody(
+  def: CreatureDef,
+  visual: THREE.Group,
+  parts: Parts,
+  palette: Palette,
+  eyes: EyeFn,
+  glowDot: GlowFn,
+): void {
+  const { bodyMat, bellyMat, accentMat, eyeMat, glowMat } = palette;
+  const y = v(0, 0, 0);
+  const name = def.name.toLowerCase();
+  const body = def.body;
+
+  switch (body) {
+    case 'fish': {
+      const deep = /clownfish|angelfish|butterflyfish|damselfish|discus|gourami|goldfish|puffer|triggerfish/.test(name);
+      const long = /needlefish|gar|pipefish|sailfish|marlin|swordfish|barracuda/.test(name);
+      const spiny = /lionfish|scorpionfish|stonefish/.test(name);
+      const glowing = /lanternfish|hatchetfish|dragonfish|flashlight/.test(name);
+      const height = deep ? 0.66 : long ? 0.34 : 0.5;
+      const width = deep ? 0.2 : 0.34;
+      const profile = deep ? deepFishProfile : long ? sharkProfile : fishProfile;
+      const bodyMesh = hull(2.05, height, width, profile, bodyMat);
+      visual.add(bodyMesh);
+      parts.bodyMeshes.push(bodyMesh);
+      visual.add(hull(1.9, height * 0.42, width * 0.92, (u) => profile(u) * 0.72, bellyMat, v(0.04, -height * 0.22, 0)));
+      const tail = new THREE.Group();
+      tail.position.set(-1.02, 0, 0);
+      tail.add(blade(0.38, long ? 0.58 : 0.74, accentMat, v(0, 0, 0), new THREE.Euler(0, Math.PI / 2, 0)));
+      tail.add(blade(0.38, long ? 0.58 : 0.74, accentMat, v(0, 0, 0), new THREE.Euler(0, -Math.PI / 2, 0)));
+      visual.add(tail);
+      parts.tail = tail;
+      visual.add(blade(spiny ? 0.58 : 0.42, spiny ? 0.82 : 0.62, accentMat, v(-0.12, height * 0.9, 0), new THREE.Euler(0, 0, -0.2)));
+      const finA = blade(0.3, 0.5, accentMat, v(0.1, -height * 0.32, width * 0.95), new THREE.Euler(0.3, 0, 0.4));
+      const finB = blade(0.3, 0.5, accentMat, v(0.1, -height * 0.32, -width * 0.95), new THREE.Euler(-0.3, 0, 0.4));
+      visual.add(finA, finB);
+      parts.fins.push(finA, finB);
+      if (deep && /clownfish|angelfish|butterflyfish|damselfish/.test(name)) {
+        for (const x of [-0.5, 0.05, 0.58]) bandOnHull(bellyMat, 2.05, height, width, profile, x, visual);
+      }
+      if (spiny) {
+        for (let i = 0; i < 7; i += 1) {
+          visual.add(cone(0.035, 0.28, accentMat, v(-0.68 + i * 0.18, height * 0.92 + 0.08, 0), new THREE.Euler(0, 0, -0.2)));
+        }
+      }
+      if (glowing) {
+        for (let i = 0; i < 9; i += 1) glowDot(v(-0.7 + i * 0.17, -height * 0.42, width * 0.7), 0.035);
+      }
+      const eye = hullSurface(2.05, height, width, profile, 0.72, 1, 0.24);
+      eyes(eye.x, eye.y, eye.z, deep ? 0.15 : 0.12);
+      break;
+    }
+    case 'shark': {
+      const hammer = /hammerhead|shovelhead|bonnethead/.test(name);
+      const saw = /sawfish|saw shark/.test(name);
+      const whaleShark = /whale shark/.test(name);
+      const tiger = /tiger shark/.test(name);
+      const thresher = /thresher/.test(name);
+      const bodyHeight = whaleShark ? 0.6 : 0.5;
+      const bodyWidth = whaleShark ? 0.62 : 0.48;
+      const bodyMesh = hull(3.0, bodyHeight, bodyWidth, sharkProfile, bodyMat);
+      visual.add(bodyMesh);
+      parts.bodyMeshes.push(bodyMesh);
+      visual.add(hull(2.8, 0.3, bodyWidth * 0.92, (u) => sharkProfile(u) * 0.6, bellyMat, v(0.05, -0.32, 0)));
+      visual.add(cone(0.34, whaleShark ? 0.5 : 0.9, bodyMat, v(1.72, 0.03, 0), new THREE.Euler(0, 0, -Math.PI / 2)));
+      const tail = new THREE.Group();
+      tail.position.set(-1.48, 0, 0);
+      tail.add(blade(0.55, thresher ? 2.0 : 1.1, accentMat, v(-0.12, 0.18, 0), new THREE.Euler(0, Math.PI / 2, 0)));
+      tail.add(blade(0.42, 0.7, accentMat, v(0, -0.1, 0), new THREE.Euler(0, -Math.PI / 2, 0)));
+      visual.add(tail);
+      parts.tail = tail;
+      visual.add(blade(0.5, 0.95, accentMat, v(-0.1, 0.44, 0), new THREE.Euler(0, 0, -0.16)));
+      for (const side of [-1, 1]) {
+        const fin = blade(0.48, 1.15, accentMat, v(0.2, -0.28, side * 0.46), new THREE.Euler(side * 0.5, 0, 0.3));
+        visual.add(fin);
+        parts.fins.push(fin);
+      }
+      for (let g = 0; g < 5; g += 1) {
+        for (const side of [-1, 1]) {
+          visual.add(tube([v(0.62 - g * 0.14, 0.12, side * 0.46), v(0.6 - g * 0.14, -0.24, side * 0.44)], 0.012, bellyMat, 3));
+        }
+      }
+      if (hammer) {
+        visual.add(ellipsoid(0.18, 0.16, 0.86, bodyMat, v(1.58, 0.08, 0)));
+        for (const side of [-1, 1]) visual.add(ellipsoid(0.12, 0.12, 0.12, eyeMat, v(1.66, 0.12, side * 0.82)));
+        eyes(1.66, 0.12, 0.82, 0.09);
+      } else {
+        const eye = hullSurface(3.0, bodyHeight, bodyWidth, sharkProfile, 1.32, 1, 0.22);
+        eyes(eye.x, eye.y, eye.z, 0.1);
+      }
+      if (saw) {
+        visual.add(tube([v(1.78, 0, 0), v(2.35, 0.02, 0), v(2.9, 0.04, 0)], 0.055, bellyMat, 8));
+        for (let i = 0; i < 8; i += 1) {
+          for (const side of [-1, 1]) visual.add(cone(0.018, 0.12, bellyMat, v(1.9 + i * 0.12, 0, side * 0.08), new THREE.Euler(side * Math.PI / 2, 0, 0)));
+        }
+      }
+      if (whaleShark) {
+        const spots: Array<[number, number, number]> = [
+          [0.9, 0.3, 1], [0.4, 0.42, -1], [-0.2, 0.35, 1], [-0.7, 0.24, -1], [0.2, 0.22, 1], [-0.4, 0.18, -1],
+        ];
+        mark(bellyMat, spots.map(([x, yf, side]) => hullSurface(3.0, bodyHeight, bodyWidth, sharkProfile, x, side, yf)), 0.055, visual);
+      }
+      if (tiger) {
+        for (const x of [0.7, 0.2, -0.3, -0.8]) bandOnHull(accentMat, 3.0, bodyHeight, bodyWidth, sharkProfile, x, visual);
+      }
+      break;
+    }
+    case 'ray': {
+      const manta = /manta|devil ray/.test(name);
+      const electric = /electric ray|torpedo|numbfish/.test(name);
+      const central = ellipsoid(manta ? 0.7 : 0.85, 0.14, electric ? 0.8 : 0.66, bodyMat, y);
+      visual.add(central);
+      parts.bodyMeshes.push(central);
+      visual.add(ellipsoid(0.58, 0.05, electric ? 0.74 : 0.56, bellyMat, v(0.08, -0.13, 0)));
+      visual.add(cone(0.22, manta ? 0.4 : 0.62, bodyMat, v(0.92, 0, 0), new THREE.Euler(0, 0, -Math.PI / 2)));
+      for (const side of [-1, 1]) {
+        const wing = blade(manta ? 1.55 : 1.2, manta ? 1.7 : 1.4, bodyMat, v(-0.12, 0, side * 0.26), new THREE.Euler(side * (manta ? 1.42 : 1.3), 0, 0.08));
+        visual.add(wing);
+        parts.wings.push(wing);
+      }
+      const tail = new THREE.Group();
+      tail.position.set(-0.72, 0, 0);
+      const tailLength = manta ? 0.8 : electric ? 0.5 : 1.8;
+      tail.add(tube([v(0, 0, 0), v(-tailLength * 0.45, 0.04, 0), v(-tailLength, 0.1, 0)], manta ? 0.025 : 0.045, accentMat, 8));
+      if (!manta && !electric) tail.add(cone(0.08, 0.34, bellyMat, v(-tailLength - 0.05, 0.12, 0), new THREE.Euler(0, 0, Math.PI / 2)));
+      visual.add(tail);
+      parts.tail = tail;
+      if (manta) {
+        for (const side of [-1, 1]) {
+          visual.add(tube([v(0.82, 0.02, side * 0.28), v(1.08, -0.06, side * 0.34)], 0.07, bodyMat, 6));
+        }
+      }
+      if (electric) {
+        for (const side of [-1, 1]) mark(accentMat, [v(0.1, 0.08, side * 0.5), v(-0.25, 0.08, side * 0.42)], 0.07, visual);
+      }
+      eyes(0.58, 0.12, manta ? 0.42 : 0.3, 0.09);
+      break;
+    }
+    case 'eel': {
+      for (let i = 0; i < 10; i += 1) {
+        const segment = new THREE.Group();
+        segment.position.set(1.2 - i * 0.27, Math.sin(i * 0.25) * 0.05, 0);
+        const radius = 0.22 - i * 0.013;
+        segment.add(ellipsoid(0.18, radius, radius * 0.85, i < 3 ? bodyMat : (i % 2 === 0 ? bodyMat : accentMat), v(0, 0, 0)));
+        visual.add(segment);
+        parts.segments.push(segment);
+      }
+      const head = parts.segments[0];
+      eyes(0.12, 0.08, 0.2, 0.07);
+      visual.add(blade(0.2, 0.5, accentMat, v(1.28, 0, 0), new THREE.Euler(0, Math.PI / 2, 0)));
+      head.rotation.z = 0.02;
+      break;
+    }
+    case 'jelly': {
+      const box = /box jelly|irukandji/.test(name);
+      const dome = box
+        ? new THREE.Mesh(new THREE.CylinderGeometry(0.82, 0.78, 0.72, 4), bodyMat)
+        : new THREE.Mesh(new THREE.SphereGeometry(0.85, 16, 10, 0, Math.PI * 2, 0, Math.PI / 2), bodyMat);
+      dome.scale.y = box ? 1 : 0.72;
+      if (box) dome.rotation.y = Math.PI / 4;
+      visual.add(dome);
+      parts.bodyMeshes.push(dome);
+      const rim = new THREE.Mesh(new THREE.TorusGeometry(0.83, 0.055, 5, 24), accentMat);
+      rim.rotation.x = Math.PI / 2;
+      visual.add(rim);
+      for (let i = 0; i < 12; i += 1) {
+        const angle = (i / 12) * Math.PI * 2;
+        const tentacle = new THREE.Group();
+        tentacle.position.set(Math.cos(angle) * 0.68, -0.05, Math.sin(angle) * 0.68);
+        tentacle.add(tube([v(0, 0, 0), v(0.04, -0.7, 0), v(-0.04, -1.5, 0)], 0.022, i % 3 === 0 ? accentMat : bodyMat, 7));
+        visual.add(tentacle);
+        parts.tentacles.push(tentacle);
+      }
+      for (let i = 0; i < 4; i += 1) {
+        const angle = (i / 4) * Math.PI * 2;
+        const arm = tube([v(0, -0.05, 0), v(Math.cos(angle) * 0.2, -0.5, Math.sin(angle) * 0.2), v(Math.cos(angle) * 0.1, -1.0, Math.sin(angle) * 0.1)], 0.07, bellyMat, 8);
+        visual.add(arm);
+      }
+      glowDot(v(0, 0.45, 0), 0.12);
+      break;
+    }
+    case 'squid': {
+      const mantle = new THREE.Group();
+      mantle.add(cone(0.4, 1.5, bodyMat, v(-0.55, 0, 0), new THREE.Euler(0, 0, Math.PI / 2)));
+      mantle.add(ellipsoid(0.4, 0.38, 0.38, bodyMat, v(0.1, 0, 0)));
+      for (const side of [-1, 1]) mantle.add(blade(0.35, 0.65, accentMat, v(-0.45, 0, side * 0.3), new THREE.Euler(side * 1.2, 0, 0)));
+      visual.add(mantle);
+      parts.tail = mantle;
+      for (let i = 0; i < 8; i += 1) {
+        const angle = (i / 8) * Math.PI * 2;
+        const arm = new THREE.Group();
+        arm.position.set(0.42, 0, 0);
+        arm.add(tube([v(0, 0, 0), v(0.35, Math.sin(angle) * 0.14, Math.cos(angle) * 0.14), v(0.75, Math.sin(angle) * 0.26, Math.cos(angle) * 0.26)], 0.045, bodyMat, 8));
+        visual.add(arm);
+        parts.arms.push(arm);
+      }
+      for (const side of [-1, 1]) {
+        const tentacle = new THREE.Group();
+        tentacle.position.set(0.42, 0, side * 0.18);
+        tentacle.add(tube([v(0, 0, 0), v(0.6, 0, side * 0.15), v(1.15, 0.02, side * 0.28)], 0.035, accentMat, 9));
+        visual.add(tentacle);
+        parts.tentacles.push(tentacle);
+      }
+      eyes(0.28, 0.2, 0.3, 0.13);
+      glowDot(v(-0.3, -0.2, 0), 0.06);
+      break;
+    }
+    case 'octopus': {
+      const head = ellipsoid(0.55, 0.62, 0.55, bodyMat, v(-0.15, 0.18, 0));
+      visual.add(head);
+      parts.bodyMeshes.push(head);
+      visual.add(ellipsoid(0.35, 0.32, 0.4, bellyMat, v(0.28, -0.1, 0)));
+      for (let i = 0; i < 8; i += 1) {
+        const angle = (i / 8) * Math.PI * 2;
+        const arm = new THREE.Group();
+        arm.position.set(0.35, -0.15, 0);
+        const points = [v(0, 0, 0), v(0.45, -0.15, Math.sin(angle) * 0.28), v(0.85, -0.35, Math.sin(angle) * 0.5), v(1.15, -0.55, Math.cos(angle) * 0.45)];
+        arm.add(tube(points, 0.085, i % 2 === 0 ? bodyMat : accentMat, 11));
+        for (let s = 1; s < points.length; s += 1) {
+          arm.add(ellipsoid(0.035, 0.014, 0.035, bellyMat, v(points[s].x, points[s].y - 0.07, points[s].z)));
+        }
+        visual.add(arm);
+        parts.arms.push(arm);
+      }
+      mark(accentMat, [v(-0.28, 0.62, 0.16), v(-0.05, 0.74, -0.2), v(0.12, 0.55, 0.3), v(-0.35, 0.38, -0.24)], 0.045, visual);
+      eyes(0.36, 0.24, 0.42, 0.14);
+      break;
+    }
+    case 'crab': {
+      const shell = ellipsoid(0.62, 0.28, 0.7, bodyMat, v(0, 0, 0));
+      shell.scale.set(0.62, 0.26, 0.7);
+      visual.add(shell);
+      parts.bodyMeshes.push(shell);
+      visual.add(ellipsoid(0.45, 0.1, 0.5, bellyMat, v(0, -0.22, 0)));
+      for (const side of [-1, 1]) {
+        const clawArm = new THREE.Group();
+        clawArm.position.set(0.4, 0, side * 0.5);
+        clawArm.add(tube([v(0, 0, 0), v(0.35, 0.05, side * 0.1)], 0.07, bodyMat, 5));
+        clawArm.add(ellipsoid(0.2, 0.16, 0.13, accentMat, v(0.5, 0.05, side * 0.1)));
+        clawArm.add(cone(0.11, 0.34, accentMat, v(0.66, 0.09, side * 0.08), new THREE.Euler(0, 0, -Math.PI / 2)));
+        visual.add(clawArm);
+        parts.arms.push(clawArm);
+        for (let l = 0; l < 3; l += 1) {
+          const leg = new THREE.Group();
+          leg.position.set(-0.2 + l * 0.22, -0.05, side * 0.48);
+          leg.add(tube([v(0, 0, 0), v(-0.1, -0.25, side * 0.32), v(-0.2, -0.5, side * 0.55)], 0.045, bodyMat, 6));
+          visual.add(leg);
+          parts.legs.push(leg);
+        }
+      }
+      eyes(0.42, 0.32, 0.2, 0.08);
+      break;
+    }
+    case 'shrimp': {
+      for (let i = 0; i < 7; i += 1) {
+        const segment = new THREE.Group();
+        segment.position.set(0.7 - i * 0.22, -Math.sin(i * 0.3) * 0.08, 0);
+        segment.add(ellipsoid(0.15, 0.18 - i * 0.012, 0.15 - i * 0.01, i % 2 === 0 ? bodyMat : accentMat, y));
+        visual.add(segment);
+        parts.segments.push(segment);
+      }
+      visual.add(cone(0.22, 0.4, accentMat, v(-0.95, -0.1, 0), new THREE.Euler(0, 0, Math.PI / 2)));
+      for (const side of [-1, 1]) {
+        visual.add(tube([v(0.8, 0.1, side * 0.08), v(1.3, 0.2, side * 0.2), v(1.8, 0.16, side * 0.35)], 0.017, accentMat, 8));
+      }
+      eyes(0.82, 0.14, 0.13, 0.08);
+      break;
+    }
+    case 'whale': {
+      const humpback = /humpback/.test(name);
+      const blue = /blue whale/.test(name);
+      const sperm = /sperm whale/.test(name);
+      const right = /right whale|bowhead/.test(name);
+      const gray = /gray whale|grey whale/.test(name);
+      const bodyLength = sperm ? 3.8 : 4.4;
+      const bodyHeight = sperm ? 0.85 : 0.78;
+      const bodyWidth = sperm ? 0.86 : 0.8;
+      const main = hull(bodyLength, bodyHeight, bodyWidth, whaleProfile, bodyMat);
+      visual.add(main);
+      parts.bodyMeshes.push(main);
+      visual.add(hull(4.0, 0.42, 0.78, (u) => whaleProfile(u) * 0.62, bellyMat, v(0.05, -0.46, 0)));
+      if (sperm) visual.add(ellipsoid(0.82, 0.68, 0.78, bodyMat, v(1.9, 0.22, 0)));
+      const tail = new THREE.Group();
+      tail.position.set(-2.15, 0, 0);
+      tail.add(ellipsoid(0.42, 0.15, 0.32, bodyMat, y));
+      for (const side of [-1, 1]) tail.add(blade(0.42, gray ? 0.85 : 0.95, accentMat, v(-0.18, 0, side * 0.2), new THREE.Euler(side * 1.36, 0, 0)));
+      visual.add(tail);
+      parts.tail = tail;
+      for (const side of [-1, 1]) {
+        const fin = blade(humpback ? 0.44 : 0.34, humpback ? 1.9 : blue ? 1.0 : 1.15, accentMat, v(0.16, -0.42, side * 0.62), new THREE.Euler(side * 0.8, 0, 0.2));
+        visual.add(fin);
+        parts.fins.push(fin);
+      }
+      if (!right && !sperm && !gray) {
+        const dorsal = hullSurface(bodyLength, bodyHeight, bodyWidth, whaleProfile, -0.85, 1, 0.95);
+        visual.add(blade(0.28, 0.5, accentMat, v(dorsal.x, dorsal.y, 0), new THREE.Euler(0, 0, -0.45)));
+      }
+      if (humpback || blue) {
+        for (let i = 0; i < 7; i += 1) {
+          visual.add(tube([v(1.35 - i * 0.18, -0.58, -0.34), v(1.15 - i * 0.18, -0.78, 0), v(1.35 - i * 0.18, -0.58, 0.34)], 0.012, bellyMat, 8));
+        }
+      }
+      if (right) {
+        const callosities: Array<[number, number, number]> = [[1.65, 0.28, 1], [1.35, 0.38, -1], [1.05, 0.32, 1]];
+        mark(bellyMat, callosities.map(([x, yf, side]) => hullSurface(bodyLength, bodyHeight, bodyWidth, whaleProfile, x, side, yf)), 0.1, visual);
+      }
+      visual.add(cone(0.2, 0.42, accentMat, v(2.1, -0.08, 0), new THREE.Euler(0, 0, -Math.PI / 2)));
+      if (sperm) eyes(1.9, 0.26, 0.62, 0.09);
+      else {
+        const eye = hullSurface(bodyLength, bodyHeight, bodyWidth, whaleProfile, 1.72, 1, 0.24);
+        eyes(eye.x, eye.y, eye.z, 0.09);
+      }
+      break;
+    }
+    case 'dolphin': {
+      const orca = /orca|killer whale/.test(name);
+      const narwhal = /narwhal/.test(name);
+      const beluga = /beluga/.test(name);
+      const bodyHeight = orca ? 0.62 : 0.5;
+      const bodyWidth = orca ? 0.56 : 0.44;
+      const main = hull(3.1, bodyHeight, bodyWidth, dolphinProfile, bodyMat);
+      visual.add(main);
+      parts.bodyMeshes.push(main);
+      visual.add(hull(2.9, 0.26, orca ? 0.52 : 0.4, (u) => dolphinProfile(u) * 0.62, bellyMat, v(0.04, -0.28, 0)));
+      visual.add(cone(beluga ? 0.2 : 0.14, beluga ? 0.34 : 0.68, bellyMat, v(1.62, -0.05, 0), new THREE.Euler(0, 0, -Math.PI / 2)));
+      const tail = new THREE.Group();
+      tail.position.set(-1.5, 0, 0);
+      for (const side of [-1, 1]) tail.add(blade(0.3, 0.68, accentMat, v(0, 0, side * 0.14), new THREE.Euler(side * 1.4, 0, 0)));
+      visual.add(tail);
+      parts.tail = tail;
+      if (!beluga && !narwhal) {
+        const dorsal = hullSurface(3.1, bodyHeight, bodyWidth, dolphinProfile, -0.1, 1, 0.95);
+        visual.add(blade(orca ? 0.42 : 0.3, orca ? 0.95 : 0.72, accentMat, v(dorsal.x, dorsal.y, 0), new THREE.Euler(0, 0, -0.35)));
+      }
+      for (const side of [-1, 1]) {
+        const fin = blade(orca ? 0.4 : 0.22, orca ? 1.05 : 0.7, accentMat, v(0.1, -0.24, side * (orca ? 0.48 : 0.38)), new THREE.Euler(side * 0.6, 0, 0.25));
+        visual.add(fin);
+        parts.fins.push(fin);
+      }
+      if (orca) {
+        for (const side of [-1, 1]) {
+          const upper = hullSurface(3.1, bodyHeight, bodyWidth, dolphinProfile, 0.95, side, 0.18);
+          const lower = hullSurface(3.1, bodyHeight, bodyWidth, dolphinProfile, 0.7, side, -0.45);
+          mark(bellyMat, [upper, lower], 0.12, visual);
+        }
+      }
+      if (narwhal) {
+        visual.add(tube([v(1.8, 0, 0), v(2.55, 0.06, 0)], 0.045, bellyMat, 6));
+        visual.add(cone(0.04, 0.35, bellyMat, v(2.72, 0.08, 0), new THREE.Euler(0, 0, -Math.PI / 2)));
+      }
+      const eye = hullSurface(3.1, bodyHeight, bodyWidth, dolphinProfile, 1.05, 1, 0.22);
+      eyes(eye.x, eye.y, eye.z, 0.1);
+      break;
+    }
+    case 'seal': {
+      visual.add(ellipsoid(1.1, 0.42, 0.45, bodyMat, v(-0.25, 0, 0)));
+      visual.add(ellipsoid(0.42, 0.38, 0.38, bodyMat, v(0.92, 0.1, 0)));
+      visual.add(ellipsoid(0.25, 0.22, 0.3, bellyMat, v(1.25, -0.05, 0)));
+      for (const side of [-1, 1]) {
+        visual.add(ellipsoid(0.28, 0.32, 0.2, bellyMat, v(0.82, 0.05, side * 0.34)));
+        const flipper = blade(0.25, 0.55, accentMat, v(-0.1, -0.18, side * 0.4), new THREE.Euler(side * 0.5, 0, 0.3));
+        visual.add(flipper);
+        parts.fins.push(flipper);
+      }
+      const tail = new THREE.Group();
+      tail.position.set(-1.2, 0, 0);
+      for (const side of [-1, 1]) tail.add(blade(0.28, 0.5, accentMat, v(0, 0, side * 0.14), new THREE.Euler(side * 1.4, 0, 0)));
+      visual.add(tail);
+      parts.tail = tail;
+      eyes(1.05, 0.2, 0.3, 0.1);
+      break;
+    }
+    case 'turtle': {
+      const shell = ellipsoid(0.95, 0.34, 0.75, accentMat, v(0, 0.05, 0));
+      visual.add(shell);
+      parts.bodyMeshes.push(shell);
+      visual.add(ellipsoid(0.78, 0.22, 0.6, bodyMat, v(0, -0.2, 0)));
+      const leatherback = /leatherback/.test(name);
+      for (let i = 0; i < 7; i += 1) {
+        const angle = (i / 7) * Math.PI * 2;
+        const plate = new THREE.Mesh(new THREE.CircleGeometry(leatherback ? 0.12 : 0.22, 6), leatherback ? accentMat : bodyMat);
+        plate.position.set(Math.cos(angle) * 0.5, 0.31 + Math.cos(angle) * -0.04, Math.sin(angle) * 0.38);
+        plate.rotation.x = -Math.PI / 2;
+        visual.add(plate);
+      }
+      if (leatherback) {
+        for (let i = 0; i < 5; i += 1) {
+          visual.add(ellipsoid(0.13, 0.18, 0.12, bodyMat, v(-0.6 + i * 0.3, 0.39 - Math.abs(i - 2) * 0.03, 0)));
+        }
+      }
+      visual.add(ellipsoid(0.28, 0.25, 0.26, bodyMat, v(1.0, 0.14, 0)));
+      visual.add(cone(0.12, 0.3, bellyMat, v(1.26, 0.02, 0), new THREE.Euler(0, 0, -Math.PI / 2)));
+      for (const px of [0.5, -0.55]) {
+        for (const side of [-1, 1]) {
+          const flipper = blade(0.24, 0.7, bodyMat, v(px, -0.1, side * 0.62), new THREE.Euler(side * 1.3, 0, 0));
+          visual.add(flipper);
+          parts.fins.push(flipper);
+        }
+      }
+      eyes(1.08, 0.22, 0.2, 0.08);
+      break;
+    }
+    case 'seahorse': {
+      const curve = new THREE.CatmullRomCurve3([
+        v(0.1, 0.75, 0), v(-0.2, 0.4, 0), v(0.05, -0.1, 0), v(-0.15, -0.55, 0), v(-0.45, -0.7, 0), v(-0.6, -0.45, 0),
+      ]);
+      const bodyMesh = new THREE.Mesh(new THREE.TubeGeometry(curve, 24, 0.17, 8, false), bodyMat);
+      visual.add(bodyMesh);
+      parts.bodyMeshes.push(bodyMesh);
+      visual.add(ellipsoid(0.3, 0.3, 0.25, bodyMat, v(0.2, 0.9, 0)));
+      visual.add(tube([v(0.35, 0.86, 0), v(0.7, 0.8, 0)], 0.09, bellyMat, 5));
+      const fin = blade(0.22, 0.36, accentMat, v(-0.2, 0.2, 0.15), new THREE.Euler(0, 0, 0.5));
+      visual.add(fin);
+      parts.fins.push(fin);
+      for (const side of [-1, 1]) {
+        const eye = ellipsoid(0.07, 0.07, 0.04, palette.eyeMat, v(0.3, 0.98, side * 0.2));
+        visual.add(eye);
+      }
+      glowDot(v(0.05, 0.3, 0), 0.05);
+      break;
+    }
+    case 'starfish': {
+      const center = ellipsoid(0.42, 0.18, 0.42, bodyMat, y);
+      visual.add(center);
+      parts.bodyMeshes.push(center);
+      for (let i = 0; i < 5; i += 1) {
+        const angle = (i / 5) * Math.PI * 2;
+        const arm = new THREE.Group();
+        arm.rotation.y = -angle;
+        arm.add(cone(0.22, 0.95, i % 2 === 0 ? bodyMat : accentMat, v(0.55, 0, 0), new THREE.Euler(0, 0, -Math.PI / 2)));
+        visual.add(arm);
+        parts.segments.push(arm);
+      }
+      for (let i = 0; i < 7; i += 1) glowDot(v(Math.cos(i * 2.4) * 0.3, 0.18, Math.sin(i * 2.4) * 0.3), 0.035);
+      break;
+    }
+    case 'urchin': {
+      const core = ellipsoid(0.55, 0.55, 0.55, accentMat, y);
+      visual.add(core);
+      parts.bodyMeshes.push(core);
+      for (let i = 0; i < 42; i += 1) {
+        const phi = Math.acos(1 - (i / 42) * 2);
+        const theta = Math.PI * (1 + Math.sqrt(5)) * i;
+        const dir = v(Math.cos(theta) * Math.sin(phi), Math.cos(phi), Math.sin(theta) * Math.sin(phi));
+        const spine = cone(0.025, 0.75, bodyMat, dir.clone().multiplyScalar(0.85), new THREE.Euler());
+        spine.quaternion.setFromUnitVectors(v(0, 1, 0), dir);
+        visual.add(spine);
+      }
+      break;
+    }
+    case 'clam': {
+      const lower = new THREE.Mesh(new THREE.SphereGeometry(0.8, 14, 8, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2), bodyMat);
+      const upper = new THREE.Mesh(new THREE.SphereGeometry(0.8, 14, 8, 0, Math.PI * 2, 0, Math.PI / 2), accentMat);
+      lower.scale.set(1, 0.5, 0.9);
+      upper.scale.set(1, 0.5, 0.9);
+      upper.position.y = 0.08;
+      visual.add(lower, upper);
+      parts.bodyMeshes.push(lower, upper);
+      parts.tail = upper;
+      glowDot(v(0, 0.05, 0), 0.18);
+      break;
+    }
+    case 'anemone': {
+      visual.add(new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.6, 0.35, 9), bodyMat));
+      for (let i = 0; i < 16; i += 1) {
+        const angle = (i / 16) * Math.PI * 2;
+        const radius = 0.2 + (i % 3) * 0.12;
+        const tentacle = new THREE.Group();
+        tentacle.position.set(Math.cos(angle) * radius, 0.15, Math.sin(angle) * radius);
+        tentacle.add(tube([v(0, 0, 0), v(Math.cos(angle) * 0.1, 0.35, Math.sin(angle) * 0.1), v(Math.cos(angle) * 0.18, 0.7, Math.sin(angle) * 0.18)], 0.04, i % 2 === 0 ? accentMat : bellyMat, 6));
+        visual.add(tentacle);
+        parts.tentacles.push(tentacle);
+      }
+      glowDot(v(0, 0.1, 0), 0.1);
+      break;
+    }
+    case 'worm': {
+      const tubeWorm = /tube worm|tubeworm|giant tube/.test(name);
+      if (tubeWorm) {
+        visual.add(new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.24, 1.5, 9), bodyMat));
+        for (let i = 0; i < 14; i += 1) {
+          const angle = (i / 14) * Math.PI * 2;
+          visual.add(tube([v(0, 0.72, 0), v(Math.cos(angle) * 0.18, 1.0, Math.sin(angle) * 0.18), v(Math.cos(angle) * 0.3, 1.32, Math.sin(angle) * 0.3)], 0.025, accentMat, 6));
+        }
+        glowDot(v(0, 1.05, 0), 0.08);
+        break;
+      }
+      for (let i = 0; i < 9; i += 1) {
+        const segment = new THREE.Group();
+        segment.position.set(0.9 - i * 0.24, Math.sin(i * 0.3) * 0.05, 0);
+        segment.add(ellipsoid(0.16, 0.17 - i * 0.008, 0.17, i % 2 === 0 ? bodyMat : accentMat, y));
+        visual.add(segment);
+        parts.segments.push(segment);
+      }
+      for (const side of [-1, 1]) visual.add(tube([v(1.05, 0.1, side * 0.06), v(1.4, 0.25, side * 0.15)], 0.014, accentMat, 5));
+      break;
+    }
+    case 'isopod': {
+      for (let i = 0; i < 7; i += 1) {
+        const plate = new THREE.Group();
+        plate.position.set(0.8 - i * 0.26, 0, 0);
+        const shell = ellipsoid(0.18, 0.2 - i * 0.01, 0.26, i % 2 === 0 ? bodyMat : accentMat, y);
+        plate.add(shell);
+        for (const side of [-1, 1]) {
+          const leg = tube([v(0, -0.1, side * 0.2), v(0, -0.3, side * 0.4)], 0.025, accentMat, 4);
+          plate.add(leg);
+          parts.legs.push(leg);
+        }
+        visual.add(plate);
+        parts.segments.push(plate);
+      }
+      visual.add(ellipsoid(0.24, 0.2, 0.26, bodyMat, v(1.05, 0, 0)));
+      for (const side of [-1, 1]) visual.add(tube([v(1.15, 0.1, side * 0.1), v(1.6, 0.18, side * 0.22)], 0.016, accentMat, 5));
+      break;
+    }
+    case 'penguin': {
+      const bodyMesh = ellipsoid(0.5, 0.75, 0.4, bodyMat, y);
+      visual.add(bodyMesh);
+      parts.bodyMeshes.push(bodyMesh);
+      visual.add(ellipsoid(0.42, 0.6, 0.36, bellyMat, v(0.2, -0.05, 0)));
+      visual.add(ellipsoid(0.32, 0.3, 0.3, bodyMat, v(0.02, 0.65, 0)));
+      visual.add(cone(0.12, 0.42, accentMat, v(0.35, 0.62, 0), new THREE.Euler(0, 0, -Math.PI / 2)));
+      for (const side of [-1, 1]) {
+        const flipper = blade(0.22, 0.85, bodyMat, v(-0.05, 0.2, side * 0.38), new THREE.Euler(side * 0.5, 0, 0.1));
+        visual.add(flipper);
+        parts.fins.push(flipper);
+        visual.add(ellipsoid(0.18, 0.08, 0.14, accentMat, v(0.18, -0.72, side * 0.2)));
+      }
+      eyes(0.25, 0.72, 0.24, 0.07);
+      break;
+    }
+    default: {
+      visual.add(ellipsoid(0.9, 0.5, 0.35, bodyMat, y));
+      eyes(0.6, 0.15, 0.28, 0.12);
+      break;
+    }
+  }
+  void glowMat;
+}

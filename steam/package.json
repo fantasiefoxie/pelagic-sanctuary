@@ -1,0 +1,8 @@
+{
+  "name": "pelagic-sanctuary-steam",
+  "version": "0.1.0",
+  "private": true,
+  "productName": "Pelagic Sanctuary",
+  "description": "A cosy open ocean sanctuary built with Three.js.",
+  "main": "main.js"
+}
