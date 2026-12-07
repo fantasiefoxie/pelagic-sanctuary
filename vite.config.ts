@@ -23,7 +23,11 @@ function minimalPwa(): Plugin {
         orientation: 'any',
         theme_color: '#04222e',
         background_color: '#041d27',
-        icons: [{ src: './icon.svg', sizes: 'any', type: 'image/svg+xml', purpose: 'any maskable' }],
+        icons: [
+          { src: './icon.svg', sizes: 'any', type: 'image/svg+xml', purpose: 'any maskable' },
+          { src: './icons/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+          { src: './icons/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+        ],
       };
       this.emitFile({ type: 'asset', fileName: 'manifest.webmanifest', source: JSON.stringify(manifest, null, 2) });
       // NOTE: keep this readable. The previous one-liner fetch handler had a

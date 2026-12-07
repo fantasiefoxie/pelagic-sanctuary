@@ -2,6 +2,16 @@
 
 An open-ocean browser game: choose from 199 creatures, slip into the water, eat, grow, bond, and chart the sea.
 
+## New in 0.2.0
+
+- **An ending to chart:** a "sanctuary is charted" overlay once all four waters have been visited and fifty neighbours met — then keep swimming.
+- **Daily tides:** a "Today's tide" daily challenge in the creature menu, tracking today's tasks (with a done state when complete).
+- **Atlas fast travel:** swim directly to the reef, open blue, the deep, or polar seas from the world atlas (or return to the shallows).
+- **Named offspring:** young raised by bonding can be given names.
+- **Photo management:** kept moments in the field guide link to a downloadable PNG, and stored photos can be deleted from the album.
+- **Language groundwork (partial):** English/Español language selection in Settings, with `data-i18n` hooks on the main menu, pause, guide, atlas, onboarding, and settings strings (coverage is partial for now).
+- **PNG app icons:** `public/icons/icon-512.png` (512×512) and `public/icons/icon-192.png` (192×192) for the web app manifest / install icons.
+
 ## Quick start
 
 ```sh

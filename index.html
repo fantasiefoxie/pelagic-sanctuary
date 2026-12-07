@@ -258,6 +258,7 @@
   .journal span { font-size: 9px; font-weight: 700; letter-spacing: 0.09em; text-transform: uppercase; color: var(--ink-soft); }
   .album { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 8px; margin-bottom: 8px; }
   .album img { width: 100%; aspect-ratio: 4 / 3; object-fit: cover; border: 1.5px solid var(--ink); border-radius: 8px 2px 8px 2px; background: var(--sea); }
+  .album figure{position:relative;margin:0} .album img{display:block} .photo-delete{position:absolute;top:4px;right:4px;width:28px;height:28px;border-radius:50%;border:1.5px solid var(--ink);background:rgba(246,241,226,.92);color:var(--ink);font-weight:800;cursor:pointer;line-height:1} .photo-delete:hover{background:var(--coral);color:#fff}
   .album-title { font-size: 11px; letter-spacing: 0.16em; text-transform: uppercase; color: var(--ink-soft); margin: 16px 0 10px; }
   #guideList { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 10px; }
   .entry { padding: 10px 12px; border: 1.5px solid var(--line); border-radius: 10px 3px 10px 3px; background: rgba(255,255,255,0.5); }
@@ -437,9 +438,11 @@
 
   <div class="overlay hidden" id="ctxLost" role="dialog" aria-modal="true" aria-label="Graphics context lost"><div class="sheet paper onboarding"><h2>The sea went quiet</h2><p class="lede">Your graphics context was lost, so the water cannot be drawn right now. Your progress is saved.</p><button class="primary" id="ctxReloadBtn" type="button">Reload the sanctuary</button></div></div>
 
+  <div class="overlay hidden" id="ending" role="dialog" aria-modal="true" aria-label="The sanctuary is charted"><div class="sheet paper onboarding"><h2>The sanctuary is charted</h2><p class="lede">Four waters visited, fifty neighbours met. The sea is yours to wander — thank you for being small in it.</p><p class="lede" id="endingStats"></p><button class="primary" id="endingClose" type="button">Keep swimming</button></div></div>
+
   <div class="overlay hidden" id="onboarding" role="dialog" aria-modal="true" aria-label="Welcome to the tide">
     <div class="sheet paper onboarding">
-      <h2>Welcome to the tide</h2>
+      <h2 data-i18n="onboarding.title">Welcome to the tide</h2>
       <p class="lede"><b>The loop:</b> eat what your diet allows to grow, grow until you can raise a young one, then wander to meet new creatures and chart the sea. Nothing here is in a hurry.</p>
       <div class="onb-grid">
         <div><b>Move</b><span>WASD / arrows · touch joystick · left stick</span></div>
@@ -452,7 +455,7 @@
         <div><b>Guide / pause</b><span>M / P · top-right buttons</span></div>
       </div>
       <label class="onb-check"><input type="checkbox" id="onbDont" /> Don't show again</label>
-      <button class="primary" id="onbStart">Slip into the water</button>
+      <button class="primary" id="onbStart" data-i18n="onboarding.start">Slip into the water</button>
     </div>
   </div>
 
@@ -465,14 +468,14 @@
       <div class="browser">
         <div class="toolbar">
           <div class="toolbar-primary">
-            <input type="search" id="search" placeholder="Search 199 creatures…" autocomplete="off" />
+            <input type="search" id="search" placeholder="Search 199 creatures…" autocomplete="off" data-i18n-ph="search.placeholder" />
             <button class="chip" id="searchClear" type="button" title="Clear search" aria-label="Clear search">×</button>
             <button class="chip" id="artBtn" type="button">Art: Painted</button>
-            <button class="chip" id="settingsMenuBtn" type="button">Settings</button>
+            <button class="chip" id="settingsMenuBtn" type="button" data-i18n="menu.settings">Settings</button>
           </div>
           <div class="toolbar-filters">
           <select id="bioFilter" aria-label="Filter by biology">
-            <option value="all">Any biology</option>
+            <option value="all" data-i18n="bio.any">Any biology</option>
             <option value="electroreception">Electroreception</option>
             <option value="chromatophores">Camouflage</option>
             <option value="bioluminescence">Bioluminescence</option>
@@ -482,9 +485,9 @@
             <option value="electric_organ">Electric</option>
           </select>
           <select id="sort" aria-label="Sort creatures">
-            <option value="popularity">Most loved</option>
-            <option value="name">Name A–Z</option>
-            <option value="rarity">Rarest first</option>
+            <option value="popularity" data-i18n="sort.popular">Most loved</option>
+            <option value="name" data-i18n="sort.name">Name A–Z</option>
+            <option value="rarity" data-i18n="sort.rarity">Rarest first</option>
           </select>
           <button class="chip" data-zone="all">All waters</button>
           <button class="chip" data-zone="reef">Reef</button>
@@ -503,22 +506,23 @@
         <div class="stats" id="dStats"></div>
         <div class="traits" id="dTraits"></div>
         <div class="bio-notes" id="dBio"></div>
-        <button class="primary" id="playBtn">Slip into the water →</button>
-        <button class="ghost" id="randomBtn">Surprise me</button>
+        <button class="primary" id="playBtn" data-i18n="play.button">Slip into the water →</button>
+        <button class="ghost" id="randomBtn" data-i18n="menu.random">Surprise me</button>
         <button class="ghost hidden" id="continueBtn" type="button" aria-label="Continue last creature"></button>
+        <button class="ghost" id="dailyBtn" type="button" aria-label="Today's daily tide challenge">Today's tide</button>
       </div>
     </div>
   </div>
 
   <div class="overlay hidden" id="guide" role="dialog" aria-modal="true" aria-label="Field guide">
     <div class="sheet paper">
-      <h2>Field guide</h2>
+      <h2 data-i18n="guide.title">Field guide</h2>
       <p class="lede">Every creature you meet is kept here. The sea remembers.</p>
       <div class="journal" id="journalStats"></div>
       <div class="album" id="photoAlbum"></div>
-      <h3 class="album-title">Achievements</h3>
+      <h3 class="album-title" data-i18n="journal.achievements">Achievements</h3>
       <div class="achievement-grid" id="achievementGrid"></div>
-      <h3 class="album-title">Kept moments</h3>
+      <h3 class="album-title" data-i18n="journal.kept">Kept moments</h3>
       <div id="guideList"></div>
       <div class="row"><button class="ghost" id="guideClose">Back to the water</button></div>
     </div>
@@ -526,7 +530,7 @@
 
   <div class="overlay hidden" id="atlas" role="dialog" aria-modal="true" aria-label="World atlas">
     <div class="sheet paper onboarding">
-      <h2>World atlas</h2>
+      <h2 data-i18n="atlas.title">World atlas</h2>
       <p class="lede">Every stretch of ocean you have visited is charted here. The sea keeps its own map.</p>
       <canvas id="atlasCanvas" width="520" height="420" style="width:100%;height:auto;border:2px solid var(--ink);border-radius:12px 3px 12px 3px;background:rgba(6,49,61,0.12)"></canvas>
       <div class="onb-grid" style="margin:12px 0">
@@ -535,13 +539,20 @@
         <div><b>Deep</b><span>Trench and twilight</span></div>
         <div><b>Polar</b><span>Ice and cold currents</span></div>
       </div>
+      <div class="row" id="atlasTravel" style="margin-top:0">
+<button class="ghost" type="button" data-travel="reef">Swim to the reef</button>
+<button class="ghost" type="button" data-travel="open">Swim to open blue</button>
+<button class="ghost" type="button" data-travel="deep">Swim to the deep</button>
+<button class="ghost" type="button" data-travel="polar">Swim to polar seas</button>
+<button class="ghost" type="button" data-travel="spawn">Return to the shallows</button>
+</div>
       <button class="primary" id="atlasClose">Back to the water</button>
     </div>
   </div>
 
   <div class="overlay hidden" id="pause" role="dialog" aria-modal="true" aria-label="A quiet moment">
     <div class="sheet paper">
-      <h2>A quiet moment</h2>
+      <h2 data-i18n="pause.title">A quiet moment</h2>
       <p class="lede" id="pauseTip">tip: take your time and listen to the gentle cues</p>
       <p class="lede" id="pauseCreature"></p>
       <div class="row">
@@ -563,21 +574,22 @@
 
   <div class="overlay hidden" id="settings" role="dialog" aria-modal="true" aria-label="Settings">
     <div class="sheet paper">
-      <h2>Settings</h2>
+      <h2 data-i18n="settings.title">Settings</h2>
       <p class="lede" id="cloudStatus">Saved locally. Steam Cloud will sync automatically when available.</p>
       <div class="settings-grid">
-        <label>Master volume <input type="range" id="volMaster" min="0" max="100" value="55" /></label>
-        <label>Music volume <input type="range" id="volMusic" min="0" max="100" value="50" /></label>
-        <label>Effects volume <input type="range" id="volSfx" min="0" max="100" value="70" /></label>
-        <label class="field">Graphics quality
+        <label><span data-i18n="settings.master">Master volume</span> <input type="range" id="volMaster" min="0" max="100" value="55" /></label>
+        <label><span data-i18n="settings.music">Music volume</span> <input type="range" id="volMusic" min="0" max="100" value="50" /></label>
+        <label><span data-i18n="settings.effects">Effects volume</span> <input type="range" id="volSfx" min="0" max="100" value="70" /></label>
+        <label class="field"><span data-i18n="settings.quality">Graphics quality</span>
           <select id="settingsQuality"><option value="high">High</option><option value="low">Low</option><option value="auto">Auto</option></select>
         </label>
-        <label class="field">Messages
+        <label class="field"><span data-i18n="settings.messages">Messages</span>
           <select id="settingsMessages"><option value="full">Full</option><option value="quiet">Quiet</option><option value="off">Off</option></select>
         </label>
-        <label class="field">HUD
+        <label class="field"><span data-i18n="settings.hud">HUD</span>
           <select id="settingsHud"><option value="minimal">Minimal</option><option value="full">Full</option></select>
         </label>
+        <label class="field"><span data-i18n="settings.language">Language</span> <select id="setLang"><option value="en">English</option><option value="es">Español</option></select></label>
         <label class="field">Field of view <input type="range" id="setFov" min="50" max="80" step="1" value="65" /></label>
         <label>Look sensitivity <input type="range" id="setSens" min="50" max="200" step="5" value="100" /></label>
         <label class="field">Invert look Y <input type="checkbox" id="setInvertY" /></label>
@@ -587,6 +599,8 @@
         <button class="ghost" id="settingsMotionBtn">Motion: Full</button>
         <button class="ghost" id="spriteModeBtn">Art: Sprites</button>
         <button class="ghost" id="settingsClose">Back</button>
+        <button class="ghost" id="exportSaveBtn" type="button">Export save</button>
+        <label class="ghost" for="importSaveInput">Import save<input id="importSaveInput" type="file" accept="application/json,.json" hidden /></label>
       </div>
     </div>
   </div>

@@ -115,3 +115,69 @@ export async function listPhotos(limit = 9): Promise<StoredPhoto[]> {
   const all = await db.getAll('photos');
   return all.sort((a, b) => b.created - a.created).slice(0, limit);
 }
+
+export async function deletePhoto(id: number): Promise<void> {
+  const db = await database;
+  await db.delete('photos', id);
+}
+
+export interface OffspringRecord {
+  name: string;
+  defId: string;
+  bornAt: number;
+  bonds: number;
+}
+
+export function loadOffspring(): OffspringRecord | null {
+  let raw: string | null;
+  try {
+    raw = localStorage.getItem('pelagic-offspring');
+  } catch {
+    return null;
+  }
+  if (!raw) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (
+      typeof parsed !== 'object' ||
+      parsed === null ||
+      Array.isArray(parsed) ||
+      typeof (parsed as Record<string, unknown>).name !== 'string' ||
+      ((parsed as Record<string, unknown>).name as string).trim() === '' ||
+      typeof (parsed as Record<string, unknown>).defId !== 'string' ||
+      (parsed as Record<string, unknown>).defId === '' ||
+      typeof (parsed as Record<string, unknown>).bornAt !== 'number' ||
+      !Number.isFinite((parsed as Record<string, unknown>).bornAt as number) ||
+      typeof (parsed as Record<string, unknown>).bonds !== 'number' ||
+      !Number.isFinite((parsed as Record<string, unknown>).bonds as number)
+    ) {
+      throw new Error('invalid offspring record shape');
+    }
+    const record = parsed as Record<string, unknown>;
+    return {
+      name: record.name as string,
+      defId: record.defId as string,
+      bornAt: record.bornAt as number,
+      bonds: record.bonds as number,
+    };
+  } catch (error) {
+    console.warn('[pelagic-save] failed to load offspring record', error);
+    return null;
+  }
+}
+
+export function saveOffspring(record: OffspringRecord): void {
+  try {
+    localStorage.setItem('pelagic-offspring', JSON.stringify(record));
+  } catch (error) {
+    console.warn('[pelagic-save] failed to save offspring record', error);
+  }
+}
+
+export function clearOffspring(): void {
+  try {
+    localStorage.removeItem('pelagic-offspring');
+  } catch (error) {
+    console.warn('[pelagic-save] failed to clear offspring record', error);
+  }
+}

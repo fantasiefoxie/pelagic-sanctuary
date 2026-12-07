@@ -120,8 +120,14 @@ try {
   // while frames/screenshots prove rendering). Assert frame advancement
   // instead and report drawCalls as info only.
   const frames0 = s0.frames;
-  await page.waitForTimeout(2000);
-  const sx = await sample();
+  // Poll: at SwiftShader frame rates under host load, 3 frames can take
+  // several wall seconds; a fixed 2s window flaked while rendering was fine.
+  let sx = s0;
+  for (let i = 0; i < 16; i++) {
+    sx = await sample();
+    if (sx.frames - frames0 >= 3) break;
+    await page.waitForTimeout(700);
+  }
   check('perf: frames advance under load', sx.frames - frames0 >= 3, `frames ${frames0}->${sx.frames} drawCalls(info)=${sx.drawCalls}`);
   await page.keyboard.down('KeyW'); await page.waitForTimeout(1200); await page.keyboard.up('KeyW');
   const s1 = await sample();
@@ -133,8 +139,13 @@ try {
   await page.keyboard.press('KeyQ');
   await page.waitForTimeout(700);
   await page.keyboard.press('KeyF');
-  await page.waitForTimeout(1200);
-  const s2 = await sample();
+  // Photo processing (sync render + toDataURL) can lag several wall seconds
+  // at SwiftShader rates; poll the counter instead of a fixed wait.
+  let s2 = await sample();
+  for (let i = 0; i < 16 && s2.photos < 1; i++) {
+    await page.waitForTimeout(800);
+    s2 = await sample();
+  }
   check('loop: photo increments + xp awarded', s2.photos >= 1 && s2.xp >= s1.xp, `photos=${s2.photos} xp=${s2.xp}`);
   check('loop: sfx triggered', s2.sfx > s1.sfx, `sfx ${s1.sfx}->${s2.sfx}`);
   // rapid input mash

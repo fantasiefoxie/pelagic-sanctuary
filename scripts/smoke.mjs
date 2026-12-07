@@ -125,9 +125,20 @@ try {
       if (Date.now() > deadline) { warnings.push('photo-mode did not clear before mute click'); break; }
       await page.waitForTimeout(200);
     }
+    // Playwright's stability check needs live rAFs; after the photo stall the
+    // loop can still be wedged even once photo-mode clears. Wait (via Node-side
+    // evaluate polls, which pump the loop) until audit frames actually advance.
+    const frameDeadline = Date.now() + 30000;
+    let lastFrames = await page.evaluate(() => window.__pelagicAudit?.sample?.().frames ?? -1).catch(() => -1);
+    for (;;) {
+      await page.waitForTimeout(300);
+      const frames = await page.evaluate(() => window.__pelagicAudit?.sample?.().frames ?? -1).catch(() => -1);
+      if (frames > lastFrames) { lastFrames = frames; break; }
+      if (Date.now() > frameDeadline) { warnings.push('frame loop did not advance before mute click'); break; }
+    }
   }
-  await page.locator('#muteBtn').click();
-  await page.locator('#muteBtn').click();
+  await page.locator('#muteBtn').click({ timeout: 60000 });
+  await page.locator('#muteBtn').click({ timeout: 60000 });
   await page.waitForTimeout(900);
   await screenshot(page, path.join(OUT_DIR, 'pelagic-play.png'));
 

@@ -845,17 +845,27 @@ export class Ecosystem {
   bondNear(position: THREE.Vector3, def: CreatureDef, radius: number): boolean {
     const mate = this.agents.find((agent) => agent.def.id === def.id && agent.position.distanceTo(position) < radius);
     if (!mate || this.agents.length >= 38) return false;
-    const rig = buildCreature(def);
-    rig.setScale(clamp(def.size * 0.42 + 0.32, 0.35, 2.1) * 0.55);
     const offset = new THREE.Vector3(this.rng.range(-6, 6), this.rng.range(-2, 3), this.rng.range(-6, 6));
     const juvenilePosition = mate.position.clone().add(offset);
     juvenilePosition.y = clamp(juvenilePosition.y, -20, -1.5);
+    this.makeJuvenile(def, juvenilePosition, clamp(def.size * 0.42 + 0.32, 0.35, 2.1) * 0.55);
+    return true;
+  }
+
+  spawnCompanion(def: CreatureDef, position: THREE.Vector3): void {
+    if (this.agents.length >= 40) return;
+    this.makeJuvenile(def, position.clone(), clamp(def.size * 0.42 + 0.32, 0.35, 2.1) * 0.55);
+  }
+
+  private makeJuvenile(def: CreatureDef, position: THREE.Vector3, scaleFactor: number): void {
+    const rig = buildCreature(def);
+    rig.setScale(scaleFactor);
     this.group.add(rig.root);
     this.agents.push({
       uid: `a${(this.agentSeq += 1)}`,
       def,
       rig,
-      position: juvenilePosition,
+      position,
       velocity: new THREE.Vector3(),
       heading: this.rng.range(0, Math.PI * 2),
       speed: 0,
@@ -870,15 +880,14 @@ export class Ecosystem {
       cachedSteer: new THREE.Vector3(),
       cachedSpeedScale: 0.5,
       steerReady: false,
-      wander: juvenilePosition.clone(),
+      wander: position.clone(),
       wanderTimer: this.rng.range(1, 4),
       alert: 0,
       attackTimer: 0,
       seen: true,
       dead: false,
-      ...createBrain(def, juvenilePosition),
+      ...createBrain(def, position),
     });
-    return true;
   }
 
   foodNear(position: THREE.Vector3, radius: number, def: CreatureDef): number | null {

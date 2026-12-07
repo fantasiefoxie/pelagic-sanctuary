@@ -23,6 +23,8 @@ export const ACHIEVEMENTS: AchievementDef[] = [
   { id: 'many-forms', name: 'Many Forms', description: 'Swim as ten different body plans.', glyph: '◈' },
   { id: 'thousand-wonders', name: 'A Thousand Small Wonders', description: 'Earn 1,000 sanctuary XP.', glyph: '∞' },
   { id: 'whole-sea', name: 'The Whole Sea', description: 'Complete the field guide.', glyph: '✺' },
+  { id: 'daily-tide', name: 'Daily Tide', description: 'Complete a daily tide challenge.', glyph: '☀' },
+  { id: 'sanctuary-heart', name: 'Heart of the Sanctuary', description: 'Chart all four waters and meet fifty species.', glyph: '❤' },
 ];
 
 const KEY = 'pelagic-achievements';

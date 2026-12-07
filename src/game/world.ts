@@ -194,6 +194,7 @@ export class OceanWorld {
   private propPrototypes: THREE.Object3D[] = [];
   private fishPrototypes: THREE.Object3D[] = [];
   private fishes: AmbientFish[] = [];
+  private fishAnchor = new THREE.Vector3(0, 0, 0);
   private propSway: Array<{ holder: THREE.Group; phase: number }> = [];
   private kelpGeometry: THREE.BufferGeometry;
   private grassGeometry: THREE.BufferGeometry;
@@ -1122,6 +1123,30 @@ export class OceanWorld {
   }
 
   private updateAmbientFish(motionDt: number, playerPosition: THREE.Vector3): void {
+    // Follow-the-player re-anchor: fish centres are planned within ~95 m of
+    // the origin (buildFishPlans), so without this they are left behind when
+    // the player travels far. Checked once per update call (updateAmbientFish
+    // runs once per OceanWorld.update): while the player stays within 160 m
+    // horizontally of the anchor this is a no-op. Beyond 160 m, shift every
+    // fish by the anchor->player delta and re-pick its depth band for the new
+    // centre using the same recipe as buildFishPlans (with this.rng).
+    const anchorDx = playerPosition.x - this.fishAnchor.x;
+    const anchorDz = playerPosition.z - this.fishAnchor.z;
+    if (anchorDx * anchorDx + anchorDz * anchorDz > 160 * 160) {
+      for (const fish of this.fishes) {
+        fish.centre.x += anchorDx;
+        fish.centre.z += anchorDz;
+        const seabed = this.heightAt(fish.centre.x, fish.centre.z);
+        const lo = seabed + 3.6;
+        const hi = -3.6;
+        fish.baseY = hi > lo ? hi - (hi - lo) * Math.pow(this.rng.next(), 1.4) : (lo + hi) / 2;
+        fish.centre.y = fish.baseY;
+      }
+      this.fishAnchor.set(playerPosition.x, 0, playerPosition.z);
+      for (const fish of this.fishes) {
+        if (fish.loaded) this.placeFish(fish);
+      }
+    }
     for (const fish of this.fishes) {
       if (!fish.loaded) continue;
       const dx = fish.centre.x - playerPosition.x;

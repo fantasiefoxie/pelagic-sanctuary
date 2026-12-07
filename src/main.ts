@@ -18,7 +18,8 @@ import { Telemetry } from './core/telemetry';
 import { BIOLOGY, bioFeedback, bondGrowthBonus, electroreceptionRange, filterSpeedGate, senseBonus, triggeredBio } from './game/biology';
 import { auditSprites } from './game/auditor';
 import { buildCreature, setCreatureSpriteMode } from './game/creature';
-import { listPhotos, listProgress, loadMutedPref, loadProfile, loadProgress, saveMutedPref, savePhoto, saveProfile, saveProgress } from './core/persistence';
+import { deletePhoto, listPhotos, listProgress, loadMutedPref, loadOffspring, loadProfile, loadProgress, saveMutedPref, saveOffspring, savePhoto, saveProfile, saveProgress } from './core/persistence';
+import { loadLangPref, saveLangPref, translate, type Lang } from './core/i18n';
 import gsap from 'gsap';
 import confetti from 'canvas-confetti';
 import { actionLabels, bindKey, getKeyMap, keyLabel, type GameAction } from './core/keymap';
@@ -94,6 +95,13 @@ const srStatus = document.getElementById('srStatus') as HTMLElement;
 const ctxLost = document.getElementById('ctxLost') as HTMLElement;
 const ctxReloadBtn = document.getElementById('ctxReloadBtn') as HTMLButtonElement;
 const pauseCreature = document.getElementById('pauseCreature') as HTMLElement;
+const endingOverlay = document.getElementById('ending') as HTMLElement;
+const endingStatsEl = document.getElementById('endingStats') as HTMLElement;
+const endingClose = document.getElementById('endingClose') as HTMLButtonElement;
+const atlasTravel = document.getElementById('atlasTravel') as HTMLElement;
+const exportSaveBtn = document.getElementById('exportSaveBtn') as HTMLButtonElement;
+const importSaveInput = document.getElementById('importSaveInput') as HTMLInputElement;
+const setLang = document.getElementById('setLang') as HTMLSelectElement;
 const atlas = document.getElementById('atlas') as HTMLElement;
 const atlasCanvas = document.getElementById('atlasCanvas') as HTMLCanvasElement;
 const atlasOpen = document.getElementById('atlasOpen') as HTMLButtonElement;
@@ -238,6 +246,7 @@ let fps = 60;
 let photoCount = 0;
 let lastAbility = '';
 let abilityHeld = false;
+let abilityPresses = 0;
 let bondTimer = 0;
 let ambientTimer = 5;
 const ambienceRng = new Rng(0xa11ce7);
@@ -249,6 +258,33 @@ let lastZone: Zone = 'reef';
 let totalPlaySeconds = 0;
 let tutorialStep = 0;
 let tutorialTimer = 5;
+const TUTORIAL_HINTS = [
+  'Swim with WASD or the left stick · drag to look',
+  'Burst with Shift or the SWIM button',
+  'Eat what your diet allows with E or EAT',
+  'Use your species gift with Q or CALL',
+  'Open the field guide with M or the book button',
+];
+let tutorialBase = { x: 0, z: 0, boosts: 0, meals: 0, bios: 0, abilityPresses: 0 };
+const OFFSPRING_NAMES = ['Pebble', 'Bubbles', 'Kelpie', 'Marina', 'Coral', 'Sandy', 'Lagoon', 'Sunny', 'Drift', 'Wren'];
+let endingSeen = false;
+try {
+  endingSeen = localStorage.getItem('pelagic-ending-seen') === '1';
+} catch {
+  void 0;
+}
+interface DailyState {
+  date: string;
+  defId: string;
+  depthTarget: number;
+  doneTasks: string[];
+  baseMeals: number;
+  basePhotos: number;
+  baseDiscovered: number;
+  complete: boolean;
+}
+let dailyState: DailyState | null = null;
+let dailyActive = false;
 let tutorialDone = false;
 let disposed = false;
 let rafHandle = 0;
@@ -506,6 +542,14 @@ const ui = new Interface(catalog, {
     audio.discover();
     celebrate(120);
     showToast('The whole sea is in your book · a lifetime of wonder', true);
+  },
+  onDaily() {
+    startDaily();
+  },
+  onDeletePhoto(id: number) {
+    void deletePhoto(id)
+      .then(() => refreshAlbum())
+      .catch((error: unknown) => console.warn('[pelagic-save] photo delete failed', error));
   },
 });
 ui.setJournal(journal);
@@ -859,6 +903,135 @@ function renderAtlas(): void {
   ctx.fillText(`${Math.floor(player.position.x)} , ${Math.floor(player.position.z)}`, 10, h - 12);
 }
 
+// --- Interactive tutorial (step-gated on real input, not a timed slideshow) ---
+function tutorialCaptureBaseline(): void {
+  tutorialBase = {
+    x: player?.position.x ?? 0,
+    z: player?.position.z ?? 0,
+    boosts: boostPulses,
+    meals: journal.meals,
+    bios: bioTriggers,
+    abilityPresses,
+  };
+}
+function advanceTutorial(): void {
+  tutorialStep += 1;
+  tutorialCaptureBaseline();
+  if (tutorialStep >= TUTORIAL_HINTS.length) {
+    tutorialDone = true;
+    try { localStorage.setItem('pelagic-tutorial', 'done'); } catch { void 0; }
+    showToast('You know the water now · the guide (M) is always here', true);
+  } else {
+    showToast(TUTORIAL_HINTS[tutorialStep], true);
+    tutorialTimer = 7;
+  }
+}
+function teleportPlayer(x: number, y: number, z: number): boolean {
+  if (!player || !Number.isFinite(x + y + z)) return false;
+  player.position.set(x, y, z);
+  player.velocity.set(0, 0, 0);
+  cameraTarget.copy(player.position);
+  cameraAnchor.copy(player.position);
+  camera.position.set(player.position.x, player.position.y + 5, player.position.z + cameraZoom.value);
+  return true;
+}
+function maybeCompleteSanctuary(): void {
+  if (endingSeen) return;
+  const zonesDone = (['reef', 'open', 'deep', 'polar'] as Zone[]).every((zone) => journal.habitats.includes(zone));
+  if (!zonesDone || ui.discoveredCount < 50) return;
+  endingSeen = true;
+  try { localStorage.setItem('pelagic-ending-seen', '1'); } catch { void 0; }
+  endingStatsEl.textContent = `${journal.meals} meals · ${journal.bonds} bonds · ${journal.photographs} photographs · deepest ${Math.round(journal.deepest)} m · ${ui.discoveredCount} species met`;
+  endingOverlay.classList.remove('hidden');
+  celebrate(120);
+  audio.discover();
+  void achievements.unlock('sanctuary-heart');
+}
+// --- Daily tide challenge (one seeded creature + four tasks per UTC day) ---
+function dailyDateKey(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+function dailyDefFor(dateKey: string): CreatureDef {
+  return catalog.creatures[hashString(`daily-${dateKey}`) % catalog.creatures.length];
+}
+function persistDailyState(): void {
+  if (!dailyState) return;
+  try { localStorage.setItem('pelagic-daily-state', JSON.stringify(dailyState)); } catch { void 0; }
+}
+function ensureDailyState(def: CreatureDef): DailyState {
+  const today = dailyDateKey();
+  try {
+    const raw = JSON.parse(localStorage.getItem('pelagic-daily-state') ?? 'null') as Partial<DailyState> | null;
+    if (raw && raw.date === today && raw.defId === def.id && Array.isArray(raw.doneTasks)) {
+      dailyState = {
+        date: today,
+        defId: def.id,
+        depthTarget: typeof raw.depthTarget === 'number' ? raw.depthTarget : Math.round(def.depth[1] * 0.75),
+        doneTasks: [...new Set(raw.doneTasks.filter((t): t is string => typeof t === 'string' && (['meals', 'photos', 'meet', 'depth'] as string[]).includes(t)))],
+        baseMeals: typeof raw.baseMeals === 'number' ? raw.baseMeals : journal.meals,
+        basePhotos: typeof raw.basePhotos === 'number' ? raw.basePhotos : journal.photographs,
+        baseDiscovered: typeof raw.baseDiscovered === 'number' ? raw.baseDiscovered : ui.discoveredCount,
+        complete: raw.complete === true,
+      };
+      return dailyState;
+    }
+  } catch {
+    void 0;
+  }
+  dailyState = {
+    date: today,
+    defId: def.id,
+    depthTarget: Math.round(def.depth[1] * 0.75),
+    doneTasks: [],
+    baseMeals: journal.meals,
+    basePhotos: journal.photographs,
+    baseDiscovered: ui.discoveredCount,
+    complete: false,
+  };
+  persistDailyState();
+  return dailyState;
+}
+function checkDailyTasks(): void {
+  if (!dailyActive || !dailyState || !player) return;
+  if (dailyState.date !== dailyDateKey()) {
+    // Crossed UTC midnight mid-session: stop counting against the old day.
+    dailyActive = false;
+    dailyState = null;
+    return;
+  }
+  const tasks: Array<{ id: string; label: string; done: boolean }> = [
+    { id: 'meals', label: 'Eat 5 meals', done: journal.meals - dailyState.baseMeals >= 5 },
+    { id: 'photos', label: 'Take 2 photographs', done: journal.photographs - dailyState.basePhotos >= 2 },
+    { id: 'meet', label: 'Meet 2 new species', done: ui.discoveredCount - dailyState.baseDiscovered >= 2 },
+    { id: 'depth', label: `Dive to ${dailyState.depthTarget} m`, done: player.depth >= dailyState.depthTarget },
+  ];
+  for (const task of tasks) {
+    if (task.done && !dailyState.doneTasks.includes(task.id)) {
+      dailyState.doneTasks.push(task.id);
+      persistDailyState();
+      showToast(`Daily tide · ${task.label} — done`, true);
+      awardXp('discover');
+      audio.discover();
+    }
+  }
+  const doneIds = dailyState.doneTasks;
+  if (!dailyState.complete && tasks.every((task) => doneIds.includes(task.id))) {
+    dailyState.complete = true;
+    persistDailyState();
+    showToast("Daily tide complete · today's waters are yours", true);
+    celebrate(80);
+    void achievements.unlock('daily-tide');
+    ui.refreshDailyBtn();
+  }
+}
+function startDaily(): void {
+  const def = dailyDefFor(dailyDateKey());
+  ensureDailyState(def);
+  audio.start();
+  audio.ui();
+  void beginGame(def, dailyWorldSeed());
+}
+
 function showToast(message: string, important = false): void {
   if (messageMode === 'off' || (messageMode === 'quiet' && !important)) return;
   const now = performance.now();
@@ -975,6 +1148,15 @@ function startGame(def: CreatureDef, seedOverride?: number, progress?: { growth:
   player = new Player(def, world, progress);
   ecosystem = new Ecosystem(catalog, world, seed);
   world.scene.add(player.group, ecosystem.group);
+  dailyActive = seed === dailyWorldSeed();
+  dailyState = dailyActive ? ensureDailyState(activeDef) : null;
+  const offspring = loadOffspring();
+  if (offspring) {
+    const companionDef = catalog.creatures.find((creature) => creature.id === offspring.defId);
+    if (companionDef) ecosystem.spawnCompanion(companionDef, player.position.clone().add(new THREE.Vector3(3, 0, 3)));
+  }
+  tutorialCaptureBaseline();
+  if (!tutorialDone) tutorialTimer = 0.5;
   if ((quality !== 'low' && !softwareRenderer) || debugFlags.has('forcefx')) {
     postfx = new PostFx(renderer, world.scene, camera);
     effects = new OceanEffects(world.scene);
@@ -1029,6 +1211,10 @@ function startGame(def: CreatureDef, seedOverride?: number, progress?: { growth:
   muteBtn.classList.remove('hidden');
   (document.activeElement as HTMLElement | null)?.blur?.();
   showToast(`You are ${def.name}. Swim gently.`, true);
+  if (dailyActive && dailyState) {
+    showToast(`Daily tide · eat 5 · take 2 photographs · meet 2 new species · dive to ${dailyState.depthTarget} m`, true);
+  }
+  maybeCompleteSanctuary();
 }
 
 function clearWorld(): void {
@@ -1106,8 +1292,9 @@ function pause(openGuide = false): void {
   saveJournal();
   saveExplored();
   audio.setPaused(true);
+  const offspring = loadOffspring();
   pauseCreature.textContent = player && world
-    ? `${activeDef.name} · ${activeDef.scientific} · depth ${Math.round(player.depth)} m · ${world.zone} waters`
+    ? `${activeDef.name} · ${activeDef.scientific} · depth ${Math.round(player.depth)} m · ${world.zone} waters${offspring ? ` · ${offspring.name} at your side` : ''}`
     : '';
   if (openGuide) {
     void refreshMastery();
@@ -1210,24 +1397,22 @@ function updatePlaying(dt: number, frame: ReturnType<Input['poll']>): void {
   trackExploration(dt);
   world.motionScale = reduceMotion ? 0.25 : 1;
   elapsed += dt * (reduceMotion ? 0.4 : 1);
-  if (!tutorialDone) {
+  if (!tutorialDone && !auditMode) {
+    // Interactive steps: advance only when the player actually does the thing;
+    // the timer merely re-shows the current hint every 7s.
     tutorialTimer -= dt;
     if (tutorialTimer <= 0) {
-      const hints = [
-        'WASD or the left stick to swim · drag to look',
-        'Shift or A to burst forward',
-        'E to eat what your diet allows',
-        'Q for your species gift · R to bond with kin',
-        'M opens the field guide and journal',
-      ];
-      if (tutorialStep < hints.length) showToast(hints[tutorialStep], true);
-      else {
-        tutorialDone = true;
-        try { localStorage.setItem('pelagic-tutorial', 'done'); } catch { void 0; }
-      }
-      tutorialStep += 1;
+      showToast(TUTORIAL_HINTS[tutorialStep], true);
       tutorialTimer = 7;
     }
+    const base = tutorialBase;
+    const stepDone = tutorialStep === 0
+      ? Math.hypot(player.position.x - base.x, player.position.z - base.z) > 4
+      : tutorialStep === 1 ? boostPulses > base.boosts
+      : tutorialStep === 2 ? journal.meals > base.meals
+      : tutorialStep === 3 ? abilityPresses > base.abilityPresses
+      : false; // step 4 (open the guide) is checked in frame(), state === 'guide'
+    if (stepDone) advanceTutorial();
   }
   totalPlaySeconds += dt;
   journal.minutes = totalPlaySeconds / 60;
@@ -1269,6 +1454,7 @@ function updatePlaying(dt: number, frame: ReturnType<Input['poll']>): void {
   if (world.zone !== lastZone) {
     lastZone = world.zone;
     if (!journal.habitats.includes(lastZone)) journal.habitats.push(lastZone);
+    maybeCompleteSanctuary();
     audio.setZone(lastZone);
     const names: Record<Zone, string> = { reef: 'the sunlit reef', open: 'the open blue', deep: 'the twilight deep', polar: 'the polar seas' };
     showToast(`You drift into ${names[lastZone]}`);
@@ -1352,6 +1538,7 @@ function updatePlaying(dt: number, frame: ReturnType<Input['poll']>): void {
     celebrate(45);
     audio.discover();
   }
+  checkDailyTasks();
   bondTimer = Math.max(0, bondTimer - dt);
   if (frame.bond && bondTimer <= 0) {
     if (canBond() && ecosystem.bondNear(player.position, activeDef, 26)) {
@@ -1359,6 +1546,9 @@ function updatePlaying(dt: number, frame: ReturnType<Input['poll']>): void {
       impact(tune.feel.hitstopBond, 0.28);
       celebrate(70);
       journal.bonds += 1;
+      const offspringName = OFFSPRING_NAMES[(journal.bonds - 1) % OFFSPRING_NAMES.length];
+      saveOffspring({ name: offspringName, defId: activeDef.id, bornAt: Date.now(), bonds: journal.bonds });
+      showToast(`A young one joins you · ${offspringName}`, true);
       awardXp('bond');
       void achievements.unlock('first-bond');
       if (journal.bonds >= 10) void achievements.unlock('ten-bonds');
@@ -1381,6 +1571,7 @@ function updatePlaying(dt: number, frame: ReturnType<Input['poll']>): void {
     audio.ability(player.activeAbility);
   } else if (!player.activeAbility) lastAbility = '';
   if (frame.ability && !abilityHeld) {
+    abilityPresses += 1;
     const targetBio = player.activeAbility === 'none'
       ? activeBioStates()[0]?.id ?? ''
       : triggeredBio(activeDef, player.activeAbility);
@@ -1398,6 +1589,7 @@ function updatePlaying(dt: number, frame: ReturnType<Input['poll']>): void {
       void achievements.unlock('first-discovery');
       if (def.rarity === 'rare' || def.rarity === 'legendary') void achievements.unlock('rare-visitor');
       if (ui.discoveredCount === catalog.creatures.length) void achievements.unlock('whole-sea');
+    maybeCompleteSanctuary();
       const zoneCount = (zone: Zone): number => catalog.creatures.filter((creature) => creature.zone === zone && ui.hasDiscovered(creature.id)).length;
       if (zoneCount('reef') >= 10) void achievements.unlock('reef-regular');
       if (zoneCount('open') >= 10) void achievements.unlock('blue-wanderer');
@@ -1651,6 +1843,7 @@ function frame(now: number): void {
   hitstop = Math.max(0, hitstop - rawDt);
   shake = Math.max(0, shake - rawDt * tune.feel.shakeDecay);
   const repeatFrame = { ...inputFrame, lookX: 0, lookY: 0, eat: false, ability: false, bond: false, photo: false, calm: false, pause: false, guide: false, mute: false };
+  if (!tutorialDone && !auditMode && tutorialStep === 4 && ui.isGuideOpen) advanceTutorial();
   simAccumulator = Math.min(simAccumulator + dt, 0.25);
   const fixedStep = 1 / 60;
   let step = 0;
@@ -1713,7 +1906,7 @@ function frame(now: number): void {
 
 // Dialog focus trap + Escape handling (capture phase, so Escape never also
 // reaches the Input pause edge and double-toggles).
-const overlayPriority = ['ctxLost', 'settings', 'atlas', 'guide', 'pause', 'onboarding', 'menu'] as const;
+const overlayPriority = ['ending', 'ctxLost', 'settings', 'atlas', 'guide', 'pause', 'onboarding', 'menu'] as const;
 function topmostOverlay(): HTMLElement | null {
   for (const id of overlayPriority) {
     const el = document.getElementById(id);
@@ -1742,7 +1935,11 @@ disposables.listen(document, 'keydown', ((event: KeyboardEvent) => {
     return;
   }
   if (event.key !== 'Escape') return;
-  if (!settingsOverlay.classList.contains('hidden')) {
+  if (!endingOverlay.classList.contains('hidden')) {
+    event.preventDefault();
+    event.stopPropagation();
+    endingOverlay.classList.add('hidden');
+  } else if (!settingsOverlay.classList.contains('hidden')) {
     event.preventDefault();
     event.stopPropagation();
     closeSettings();
@@ -1775,6 +1972,110 @@ disposables.listen(atlasOpen, 'click', (() => {
   state = 'guide';
   renderAtlas();
 }) as EventListener);
+function travelToZone(zone: Zone | 'spawn'): void {
+  if (!world || !player) return;
+  if (zone === 'spawn') {
+    teleportPlayer(0, Math.max(player.position.y, -12), 0);
+    showToast('Back to the shallows', true);
+    return;
+  }
+  const depth = zone === 'deep' ? 90 : zone === 'polar' ? 12 : zone === 'reef' ? 10 : 26;
+  let tx = 0;
+  let tz = 0;
+  let found = false;
+  for (let r = 0; r <= 900 && !found; r += 25) {
+    for (let a = 0; a < Math.PI * 2 && !found; a += Math.PI / 8) {
+      const x = Math.cos(a) * r;
+      const z = Math.sin(a) * r;
+      if (world.zoneAt(x, z, depth) === zone) {
+        tx = x;
+        tz = z;
+        found = true;
+      }
+    }
+  }
+  if (!found) {
+    showToast('No way there yet · keep swimming', true);
+    return;
+  }
+  const ty = Math.max(-depth, world.heightAt(tx, tz) + 3);
+  teleportPlayer(tx, ty, tz);
+  const names: Record<Zone, string> = { reef: 'the sunlit reef', open: 'the open blue', deep: 'the twilight deep', polar: 'the polar seas' };
+  showToast(`Swimming to ${names[zone]}`, true);
+  audio.bubble();
+}
+disposables.listen(atlasTravel, 'click', ((event: Event) => {
+  const btn = (event.target as HTMLElement).closest('[data-travel]') as HTMLButtonElement | null;
+  if (!btn?.dataset.travel) return;
+  travelToZone(btn.dataset.travel as Zone | 'spawn');
+  atlasClose.click();
+}) as EventListener);
+disposables.listen(endingClose, 'click', (() => {
+  endingOverlay.classList.add('hidden');
+  audio.ui();
+}) as EventListener);
+disposables.listen(exportSaveBtn, 'click', (() => {
+  const data: Record<string, string> = {};
+  for (let i = 0; i < localStorage.length; i += 1) {
+    const key = localStorage.key(i);
+    if (key && key.startsWith('pelagic-')) {
+      const value = localStorage.getItem(key);
+      if (value !== null) data[key] = value;
+    }
+  }
+  const blob = new Blob([JSON.stringify({ app: 'pelagic-sanctuary', version: 2, data }, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = 'pelagic-save.json';
+  anchor.click();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+  showToast('Save exported · photos stay in this browser', true);
+}) as EventListener);
+disposables.listen(importSaveInput, 'change', (() => {
+  const file = importSaveInput.files?.[0];
+  importSaveInput.value = '';
+  if (!file) return;
+  void file.text()
+    .then((text) => {
+      const parsed = JSON.parse(text) as { data?: Record<string, unknown> };
+      if (!parsed || typeof parsed !== 'object' || !parsed.data || typeof parsed.data !== 'object' || Array.isArray(parsed.data)) throw new Error('bad save file');
+      let count = 0;
+      for (const [key, value] of Object.entries(parsed.data)) {
+        if (key.startsWith('pelagic-') && typeof value === 'string') {
+          localStorage.setItem(key, value);
+          count += 1;
+        }
+      }
+      if (count === 0) throw new Error('no pelagic entries in save file');
+      showToast(`Save imported · ${count} entries · reloading`, true);
+      setTimeout(() => window.location.reload(), 600);
+    })
+    .catch((error: unknown) => {
+      console.warn('[pelagic-save] import failed', error);
+      showToast('That save file could not be read', true);
+    });
+}) as EventListener);
+function applyLang(lang: Lang): void {
+  document.querySelectorAll('[data-i18n]').forEach((el) => {
+    const key = el.getAttribute('data-i18n');
+    if (key) el.textContent = translate(key, lang);
+  });
+  document.querySelectorAll('[data-i18n-ph]').forEach((el) => {
+    const key = el.getAttribute('data-i18n-ph');
+    if (key) el.setAttribute('placeholder', translate(key, lang));
+  });
+  const bioAll = document.querySelector('#bioFilter option[value="all"]');
+  if (bioAll) bioAll.textContent = translate('bio.any', lang);
+  setLang.value = lang;
+}
+applyLang(loadLangPref());
+disposables.listen(setLang, 'change', (() => {
+  const lang: Lang = setLang.value === 'es' ? 'es' : 'en';
+  saveLangPref(lang);
+  applyLang(lang);
+}) as EventListener);
+
 disposables.listen(atlasClose, 'click', (() => {
   atlas.classList.add('hidden');
   resume();
@@ -1945,15 +2246,7 @@ const auditApi: PelagicAuditApi = {
     tutorialDone: tutorialDone ? 1 : 0,
   }),
   fish: () => world?.ambientFishSnapshot() ?? [],
-  teleport: (x, y, z) => {
-    if (!player || !Number.isFinite(x + y + z)) return false;
-    player.position.set(x, y, z);
-    player.velocity.set(0, 0, 0);
-    cameraTarget.copy(player.position);
-    cameraAnchor.copy(player.position);
-    camera.position.set(player.position.x, player.position.y + 5, player.position.z + cameraZoom.value);
-    return true;
-  },
+  teleport: (x, y, z) => teleportPlayer(x, y, z),
   sprites: () => auditSprites(catalog.creatures),
   runSelfTests: () => {
     const ids = catalog.creatures.map((creature) => creature.id);

@@ -46,6 +46,7 @@ interface Elements {
   chips: HTMLButtonElement[];
   searchClear?: HTMLButtonElement | null;
   continueBtn?: HTMLButtonElement | null;
+  dailyBtn?: HTMLButtonElement | null;
 }
 
 // Catalog scientific-name slug -> HF thumb slug, only for true same-species
@@ -232,6 +233,8 @@ export interface UiCallbacks {
   onToggleGuide(): void;
   onSound(): void;
   onGuideComplete(): void;
+  onDaily?: () => void;
+  onDeletePhoto?: (id: number) => void;
 }
 
 export class Interface {
@@ -302,6 +305,7 @@ export class Interface {
       chips: Array.from(document.querySelectorAll<HTMLButtonElement>('.chip[data-zone]')),
       searchClear: document.getElementById('searchClear') as HTMLButtonElement | null,
       continueBtn: document.getElementById('continueBtn') as HTMLButtonElement | null,
+      dailyBtn: document.getElementById('dailyBtn') as HTMLButtonElement | null,
     };
     this.refreshZoneChipCounts();
     const context = this.el.portrait.getContext('2d');
@@ -419,6 +423,16 @@ export class Interface {
         if (this.continueDef) this.select(this.continueDef);
       }) as EventListener);
     }
+    if (this.el.dailyBtn) {
+      const dailyBtn = this.el.dailyBtn;
+      this.listen(dailyBtn, 'click', (() => this.callbacks.onDaily?.()) as EventListener);
+    }
+    this.listen(this.el.photoAlbum, 'click', (((event: Event) => {
+      const target = event.target instanceof Element ? event.target.closest('.photo-delete') as HTMLElement | null : null;
+      if (!target) return;
+      const photoId = Number(target.dataset.photoId);
+      if (!Number.isNaN(photoId)) this.callbacks.onDeletePhoto?.(photoId);
+    }) as EventListener));
     this.listen(this.el.guideClose, 'click', (() => this.callbacks.onResume()) as EventListener);
     this.listen(this.el.guideOpen, 'click', (() => this.showGuide(this.journal)) as EventListener);
     this.listen(this.el.resume, 'click', (() => this.callbacks.onResume()) as EventListener);
@@ -445,6 +459,7 @@ export class Interface {
     this.buildGrid();
     this.select(this.selected);
     this.refreshContinueBtn();
+    this.refreshDailyBtn();
   }
 
   private listen(target: EventTarget, type: string, handler: EventListener): void {
@@ -481,6 +496,24 @@ export class Interface {
     btn.textContent = `Continue as ${found.name}`;
     btn.setAttribute('aria-label', `Continue as ${found.name}`);
     btn.classList.remove('hidden');
+  }
+
+  refreshDailyBtn(): void {
+    const btn = this.el.dailyBtn;
+    if (!btn) return;
+    let state: { date?: unknown; complete?: unknown; doneTasks?: unknown } | null = null;
+    try {
+      const raw = localStorage.getItem('pelagic-daily-state');
+      if (raw) state = JSON.parse(raw) as { date?: unknown; complete?: unknown; doneTasks?: unknown };
+    } catch {
+      void 0;
+    }
+    const today = new Date().toISOString().slice(0, 10);
+    if (state?.date === today) {
+      btn.textContent = state.complete ? "Today's tide · done ✓" : `Today's tide · ${Array.isArray(state.doneTasks) ? state.doneTasks.length : 0}/4`;
+    } else {
+      btn.textContent = "Today's tide";
+    }
   }
 
   private applyFilter(): void {
@@ -962,6 +995,7 @@ export class Interface {
 
   showMenu(): void {
     this.refreshContinueBtn();
+    this.refreshDailyBtn();
     this.applyFilter();
     this.el.boot.classList.add('hidden');
     this.el.menu.classList.remove('hidden');
@@ -1009,14 +1043,32 @@ export class Interface {
     }
   }
 
-  setAlbum(photos: Array<{ data: string; creature: string }>): void {
+  setAlbum(photos: Array<{ id?: number; data: string; creature: string }>): void {
     this.el.photoAlbum.replaceChildren();
     for (const photo of photos) {
+      const figure = document.createElement('figure');
+      figure.className = 'photo-item';
+      const link = document.createElement('a');
+      link.href = photo.data;
+      link.download = `pelagic-${photo.creature}.${photo.data.startsWith('data:image/jpeg') ? 'jpg' : 'png'}`;
+      link.target = '_blank';
+      link.rel = 'noopener';
       const image = document.createElement('img');
       image.src = photo.data;
       image.alt = `Photograph of ${photo.creature}`;
       image.title = photo.creature;
-      this.el.photoAlbum.append(image);
+      link.append(image);
+      figure.append(link);
+      if (photo.id !== undefined) {
+        const deleteBtn = document.createElement('button');
+        deleteBtn.type = 'button';
+        deleteBtn.className = 'photo-delete';
+        deleteBtn.textContent = '×';
+        deleteBtn.dataset.photoId = String(photo.id);
+        deleteBtn.setAttribute('aria-label', `Delete photo of ${photo.creature}`);
+        figure.append(deleteBtn);
+      }
+      this.el.photoAlbum.append(figure);
     }
   }
 

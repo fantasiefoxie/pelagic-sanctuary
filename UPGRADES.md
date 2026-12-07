@@ -7,6 +7,13 @@ Sprint outcome (same day): all NOW items implemented except #16 (verified alread
 no change needed) — see SWARM.md for the verification record. Items below keep their
 original NOW/BACKLOG tags as the plan of record; BACKLOG items remain open work.
 
+Missing-features sprint (same day, after v0.2.0): ending sequence, interactive tutorial,
+atlas fast travel + GLB fish recentring, persistent named offspring, daily tide challenges,
+photo management (delete/download), save export/import, PNG manifest icons, EN/ES i18n
+groundwork — implemented and probe-verified (see SWARM.md). Still deferred by design:
+multiplayer/co-op, ad breaks, native wrappers, full localisation, landmark journal,
+real GLB animation clips (sway is procedural), gamepad remapping.
+
 ## Gameplay (1–18)
 1. Seed initial nearby creature population (12 at 16–65 m) — DONE pre-sprint (QA round).
 2. Guarantee edible food near spawn (activate starter foods within 25 m on first update) [S] — NOW
