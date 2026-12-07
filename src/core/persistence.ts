@@ -28,6 +28,9 @@ interface PelagicDB extends DBSchema {
   photos: { key: number; value: StoredPhoto };
 }
 
+/** Maximum photos retained locally; oldest (smallest auto-increment keys) are evicted beyond this. */
+export const PHOTO_CAP = 24;
+
 const database = openDB<PelagicDB>('pelagic-sanctuary', 2, {
   upgrade(db) {
     if (!db.objectStoreNames.contains('progress')) db.createObjectStore('progress', { keyPath: 'id' });
@@ -74,6 +77,20 @@ export async function loadProfile(): Promise<StoredProfile> {
 export async function savePhoto(creature: string, data: string): Promise<void> {
   const db = await database;
   await db.add('photos', { creature, data, created: Date.now() });
+  try {
+    const keys = await db.getAllKeys('photos');
+    if (keys.length > PHOTO_CAP) {
+      const excess = keys.length - PHOTO_CAP;
+      // The photos store uses auto-increment keys (see upgrade above), so the
+      // smallest keys are the oldest photos. Sort defensively rather than
+      // relying solely on getAllKeys' return order.
+      const oldest = [...keys].sort((a, b) => a - b).slice(0, excess);
+      await Promise.all(oldest.map((key) => db.delete('photos', key)));
+    }
+  } catch (error) {
+    // Eviction must never break gameplay after a successful save.
+    console.warn('[pelagic-save] failed to evict oldest photos beyond PHOTO_CAP', error);
+  }
 }
 
 export async function listPhotos(limit = 9): Promise<StoredPhoto[]> {

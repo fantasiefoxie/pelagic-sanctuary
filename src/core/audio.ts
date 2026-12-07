@@ -7,6 +7,19 @@ interface Voice {
   gain: GainNode;
 }
 
+type SampleKey = 'ocean' | 'gurgle' | 'bubble' | 'plop' | 'swirl';
+
+const SAMPLE_FILES: Record<SampleKey, string> = {
+  ocean: 'ocean-waves-loop.wav',
+  gurgle: 'bubble-gurgle.wav',
+  bubble: 'water-bubble-36.mp3',
+  plop: 'water-plop-01.mp3',
+  swirl: 'water-swirl-36.mp3',
+};
+
+/** Per-sample retrigger throttle (ms) — gameplay can spam eat/bubble/ability. */
+const SAMPLE_THROTTLE_MS = 150;
+
 export class AudioEngine {
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null;
@@ -28,6 +41,14 @@ export class AudioEngine {
   private rng = new Rng(4242);
   private started = false;
   sfxCount = 0;
+  // CC0 sample layer (see loadSamples). All optional: synth works without them.
+  private samples = new Map<SampleKey, AudioBuffer>();
+  private samplesRequested = false;
+  private sampleWarned = new Set<string>();
+  private sampleLastPlayedAt = new Map<SampleKey, number>();
+  private oceanSource: AudioBufferSourceNode | null = null;
+  private oceanGain: GainNode | null = null;
+  private nextGurgleAt = 0;
 
   constructor(private scales: Scales) {}
 
@@ -103,7 +124,115 @@ export class AudioEngine {
     this.voices.add({ oscillator: lfo, gain: lfoGain });
 
     this.nextBeatTime = ctx.currentTime + 0.12;
-    void ctx.resume();
+    // Fetch/decode samples only on this resume path (start() is called from a
+    // user gesture), never at construction/import time — autoplay policies.
+    void ctx
+      .resume()
+      .then(() => this.loadSamples())
+      .catch(() => undefined);
+  }
+
+  /**
+   * Lazy one-shot load of the CC0 recordings in public/assets/audio/.
+   * Any fetch/decode failure warns once per file and leaves the synth-only
+   * soundscape untouched; this never throws into callers.
+   */
+  private loadSamples(): void {
+    if (this.samplesRequested) return;
+    const ctx = this.ctx;
+    if (!ctx || !this.music) {
+      this.samplesRequested = false;
+      return;
+    }
+    this.samplesRequested = true;
+    const jobs = (Object.entries(SAMPLE_FILES) as Array<[SampleKey, string]>).map(async ([key, file]) => {
+      try {
+        const url = `${import.meta.env.BASE_URL}assets/audio/${file}`;
+        const response = await fetch(url);
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const data = await response.arrayBuffer();
+        const buffer = await ctx.decodeAudioData(data);
+        if (this.ctx !== ctx) return; // disposed/restarted while decoding
+        this.samples.set(key, buffer);
+        if (key === 'ocean') this.startOcean(buffer);
+      } catch (e) {
+        if (!this.sampleWarned.has(file)) {
+          this.sampleWarned.add(file);
+          console.warn(`[pelagic-audio] sample unavailable: ${file}`, e);
+        }
+      }
+    });
+    void Promise.allSettled(jobs);
+  }
+
+  /**
+   * Continuous ocean ambience: looped source -> dedicated gain -> the existing
+   * music bus. Routing into `music` (rather than a side bus) means
+   * setVolumes(music), setIntensity, duck() and the setPaused duck all apply
+   * to the recording exactly as they do to the synth music, and master mute
+   * silences it. The synth brown-noise wash keeps running underneath.
+   */
+  private startOcean(buffer: AudioBuffer): void {
+    const ctx = this.ctx;
+    if (!ctx || !this.music || this.oceanSource) return;
+    try {
+      const source = ctx.createBufferSource();
+      source.buffer = buffer;
+      source.loop = true;
+      const gain = ctx.createGain();
+      // ~0.5 of the music bus level before the bus gain itself is applied.
+      // Modulated ±0.08 by a slow LFO below for a breathing swell.
+      gain.gain.setValueAtTime(0.0001, ctx.currentTime);
+      gain.gain.linearRampToValueAtTime(0.5, ctx.currentTime + 2.5);
+      source.connect(gain);
+      gain.connect(this.music);
+      source.start();
+      this.oceanSource = source;
+      this.oceanGain = gain;
+
+      const lfo = ctx.createOscillator();
+      lfo.frequency.value = 0.07;
+      const lfoGain = ctx.createGain();
+      lfoGain.gain.value = 0.08;
+      lfo.connect(lfoGain);
+      lfoGain.connect(gain.gain);
+      lfo.start();
+      // Tracked in `voices` so dispose() stops it with the other oscillators.
+      this.voices.add({ oscillator: lfo, gain: lfoGain });
+    } catch {
+      void 0;
+    }
+  }
+
+  /**
+   * One-shot sample layered over (never replacing) the synth voice.
+   * No-ops silently if the buffer is not loaded yet/failed, the bus is gone,
+   * or this sample was retriggered within SAMPLE_THROTTLE_MS.
+   */
+  private playSample(key: SampleKey, gainValue: number, playbackRate = 1): void {
+    const ctx = this.ctx;
+    const buffer = this.samples.get(key);
+    if (!ctx || !buffer || !this.sfx) return;
+    const now = performance.now();
+    const last = this.sampleLastPlayedAt.get(key);
+    if (last !== undefined && now - last < SAMPLE_THROTTLE_MS) return;
+    this.sampleLastPlayedAt.set(key, now);
+    try {
+      const source = ctx.createBufferSource();
+      source.buffer = buffer;
+      source.playbackRate.value = playbackRate;
+      const gain = ctx.createGain();
+      gain.gain.value = gainValue;
+      source.connect(gain);
+      gain.connect(this.sfx);
+      source.onended = () => {
+        source.disconnect();
+        gain.disconnect();
+      };
+      source.start();
+    } catch {
+      void 0;
+    }
   }
 
   setZone(zone: Zone): void {
@@ -134,6 +263,9 @@ export class AudioEngine {
 
   setPaused(paused: boolean): void {
     this.paused = paused;
+    // Re-arm the gurgle schedule on resume instead of firing one overdue
+    // immediately after unpausing.
+    if (paused) this.nextGurgleAt = 0;
     if (this.music && this.ctx) {
       this.music.gain.setTargetAtTime(paused ? 0.16 * this.volumeMusic : 0.5 * this.intensity * this.volumeMusic, this.ctx.currentTime, 0.4);
     }
@@ -218,6 +350,20 @@ export class AudioEngine {
   update(): void {
     const ctx = this.ctx;
     if (!ctx || !this.music || this.paused) return;
+    // Backstop for a resume() promise that never settles under autoplay
+    // policy: a 'running' state proves the gesture-path resume happened.
+    if (ctx.state === 'running') this.loadSamples();
+    // Occasional bubble-gurgle texture, scheduled from this existing tick
+    // (no setInterval to leak; dispose() needs no timer teardown). Reached
+    // only while playing and not paused. First/second+ ones land 20-45s out.
+    if (this.samples.has('gurgle')) {
+      if (this.nextGurgleAt === 0) {
+        this.nextGurgleAt = ctx.currentTime + 20 + Math.random() * 25;
+      } else if (ctx.currentTime >= this.nextGurgleAt) {
+        this.playSample('gurgle', 0.15, 0.95 + Math.random() * 0.1);
+        this.nextGurgleAt = ctx.currentTime + 20 + Math.random() * 25;
+      }
+    }
     const bpm = this.scales.bpm[this.zone];
     const step = 60 / bpm / 2;
     if (this.nextBeatTime < ctx.currentTime) this.nextBeatTime = ctx.currentTime + 0.02;
@@ -277,6 +423,7 @@ export class AudioEngine {
     if (!this.sfx || !this.ctx) return;
     const base = 260 + this.rng.range(-60, 140);
     this.tone(base, 0.16, 'sine', 0.06, base * 1.7, 0, this.sfx);
+    this.playSample('bubble', 0.35, 0.95 + Math.random() * 0.1);
   }
 
   eat(): void {
@@ -284,11 +431,13 @@ export class AudioEngine {
     if (!this.sfx) return;
     this.noiseBurst(0.09, 0.12, 880);
     this.tone(320, 0.18, 'triangle', 0.08, -140, 0.02, this.sfx);
+    this.playSample('plop', 0.5, 0.9 + Math.random() * 0.2);
   }
 
   ability(kind: string): void {
     this.sfxCount += 1;
     if (!this.sfx) return;
+    this.playSample('swirl', 0.22, 0.95 + Math.random() * 0.1);
     const base = kind === 'shock' ? 160 : kind === 'glow' ? 520 : kind === 'sonar' ? 380 : 240;
     for (let i = 0; i < 4; i += 1) {
       this.tone(base * Math.pow(1.26, i), 0.5 + i * 0.1, i % 2 === 0 ? 'sine' : 'triangle', 0.045, base * 0.18, i * 0.055, this.sfx);
@@ -334,6 +483,19 @@ export class AudioEngine {
       void 0;
     }
     this.washOsc?.disconnect();
+    try {
+      this.oceanSource?.stop();
+    } catch {
+      void 0;
+    }
+    this.oceanSource?.disconnect();
+    this.oceanGain?.disconnect();
+    this.oceanSource = null;
+    this.oceanGain = null;
+    this.samples.clear();
+    this.sampleLastPlayedAt.clear();
+    this.samplesRequested = false;
+    this.nextGurgleAt = 0;
     void this.ctx?.close();
     this.ctx = null;
     this.master = null;

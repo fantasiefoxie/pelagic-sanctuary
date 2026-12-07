@@ -2,9 +2,9 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
 <meta name="theme-color" content="#04222e" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://sdk.crazygames.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://images.crazygames.com; font-src 'self' data:; connect-src 'self' https://sdk.crazygames.com https://*.crazygames.com; worker-src 'self' blob:; manifest-src 'self';" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' https://sdk.crazygames.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://images.crazygames.com; font-src 'self' data:; connect-src 'self' blob: https://sdk.crazygames.com https://*.crazygames.com; worker-src 'self' blob:; manifest-src 'self';" />
 <title>Pelagic Sanctuary — an open ocean to be small in</title>
 <style>
   :root {
@@ -147,6 +147,20 @@
   .pixel-portrait { position: absolute; inset: 10px; width: calc(100% - 20px); height: calc(100% - 20px); object-fit: contain; image-rendering: pixelated; display: none; transform: scale(1.25); }
   #menu.pixel .portrait canvas { display: none; }
   #menu.pixel .pixel-portrait { display: block; }
+  .fish-thumb, .fish-portrait { opacity: 0; transition: opacity 0.25s ease; pointer-events: none; }
+  .card .fish-thumb { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+  .portrait .fish-portrait { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+  .fish-thumb.loaded, .fish-portrait.loaded { opacity: 1; }
+  #grid.pixel .fish-thumb { display: none; }
+  #menu.pixel .fish-portrait { display: none; }
+  :focus-visible { outline: 3px solid var(--coral); outline-offset: 2px; }
+  .card:focus-visible, .chip:focus-visible, button:focus-visible, .tbtn:focus-visible, .iconbtn:focus-visible {
+    outline: 3px solid var(--coral); outline-offset: 2px;
+    box-shadow: 0 0 0 5px rgba(143, 217, 196, 0.55);
+  }
+  input:focus-visible, select:focus-visible, input[type="search"]:focus-visible, input[type="range"]:focus-visible, input[type="checkbox"]:focus-visible {
+    outline: 3px solid var(--coral); outline-offset: 2px;
+  }
   .card .nm { font-size: 16px; font-weight: 800; line-height: 1.1; letter-spacing: -0.015em; }
   .card .sci { font-size: 11px; font-style: italic; opacity: 0.74; margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .card .badge { position: absolute; top: 9px; right: 9px; z-index: 2; font-size: 9px; font-weight: 800; letter-spacing: 0.1em; padding: 4px 7px; border-radius: 6px; background: rgba(246,241,226,0.94); color: var(--ink); }
@@ -401,18 +415,19 @@
       <button class="tbtn" id="tFeed" aria-label="Eat nearby food" title="Eat nearby food">EAT</button>
       <button class="tbtn big" id="tBoost" aria-label="Burst swim" title="Burst swim">SWIM</button>
       <button class="tbtn" id="tDepth" aria-label="Toggle stick depth mode" title="Toggle stick depth mode">DEPTH</button>
+      <button class="tbtn" id="tPhoto" aria-label="Take a photograph" title="Photograph">PHOTO</button>
     </div>
   </div>
-  <button class="iconbtn hidden" id="muteBtn" title="Sound">&#9835;</button>
-  <button class="iconbtn hidden" id="guideBtn" title="Field guide">&#9788;</button>
-  <button class="iconbtn hidden" id="pauseBtn" title="Pause">&#10074;&#10074;</button>
+  <button class="iconbtn hidden" id="muteBtn" title="Sound" aria-label="Toggle sound">&#9835;</button>
+  <button class="iconbtn hidden" id="guideBtn" title="Field guide" aria-label="Field guide">&#9788;</button>
+  <button class="iconbtn hidden" id="pauseBtn" title="Pause" aria-label="Pause">&#10074;&#10074;</button>
   <div id="respawnFade"></div>
   <div id="photoFrame"><span>moment kept</span></div>
-  <div id="toast"></div>
+  <div id="toast" role="status" aria-live="polite"></div>
 
   <div class="overlay" id="boot"><div class="ring"></div><div>Waking the tide…</div></div>
 
-  <div class="overlay hidden" id="onboarding">
+  <div class="overlay hidden" id="onboarding" role="dialog" aria-modal="true" aria-label="Welcome to the tide">
     <div class="sheet paper onboarding">
       <h2>Welcome to the tide</h2>
       <p class="lede"><b>The loop:</b> eat what your diet allows to grow, grow until you can raise a young one, then wander to meet new creatures and chart the sea. Nothing here is in a hurry.</p>
@@ -423,7 +438,7 @@
         <div><b>Eat</b><span>E · touch EAT · gamepad X</span></div>
         <div><b>Species gift</b><span>Q · touch CALL · gamepad RB</span></div>
         <div><b>Bond</b><span>R · touch BOND · gamepad D-pad</span></div>
-        <div><b>Photograph</b><span>F</span></div>
+        <div><b>Photograph</b><span>F · touch PHOTO</span></div>
         <div><b>Guide / pause</b><span>M / P · top-right buttons</span></div>
       </div>
       <label class="onb-check"><input type="checkbox" id="onbDont" /> Don't show again</label>
@@ -431,7 +446,7 @@
     </div>
   </div>
 
-  <div class="overlay hidden" id="menu">
+  <div class="overlay hidden" id="menu" role="dialog" aria-modal="true" aria-label="Pelagic Sanctuary">
     <div class="sheet paper">
       <div class="masthead">
         <h1><span class="small">An open ocean to be small in</span>Pelagic<br />Sanctuary</h1>
@@ -471,7 +486,7 @@
         <div id="grid"></div>
       </div>
       <div class="detail">
-        <div class="portrait"><canvas id="portrait" width="320" height="264"></canvas><img class="pixel-portrait" id="pixelPortrait" alt="" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" /><div class="portrait-tags"><span id="dZone">OPEN SEA</span><span id="dRarity">COMMON</span></div></div>
+        <div class="portrait"><canvas id="portrait" width="320" height="264"></canvas><img class="pixel-portrait" id="pixelPortrait" alt="" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" /><img class="fish-portrait" id="thumbPortrait" alt="" aria-hidden="true" /><div class="portrait-tags"><span id="dZone">OPEN SEA</span><span id="dRarity">COMMON</span></div></div>
         <div class="detail-head"><div><h2 id="dName">—</h2><div class="sci" id="dSci"></div></div><span class="detail-mark" id="dMark">✧</span></div>
         <div class="blurb" id="dBlurb"></div>
         <div class="stats" id="dStats"></div>
@@ -483,7 +498,7 @@
     </div>
   </div>
 
-  <div class="overlay hidden" id="guide">
+  <div class="overlay hidden" id="guide" role="dialog" aria-modal="true" aria-label="Field guide">
     <div class="sheet paper">
       <h2>Field guide</h2>
       <p class="lede">Every creature you meet is kept here. The sea remembers.</p>
@@ -497,7 +512,7 @@
     </div>
   </div>
 
-  <div class="overlay hidden" id="atlas">
+  <div class="overlay hidden" id="atlas" role="dialog" aria-modal="true" aria-label="World atlas">
     <div class="sheet paper onboarding">
       <h2>World atlas</h2>
       <p class="lede">Every stretch of ocean you have visited is charted here. The sea keeps its own map.</p>
@@ -512,7 +527,7 @@
     </div>
   </div>
 
-  <div class="overlay hidden" id="pause">
+  <div class="overlay hidden" id="pause" role="dialog" aria-modal="true" aria-label="A quiet moment">
     <div class="sheet paper">
       <h2>A quiet moment</h2>
       <p class="lede" id="pauseTip">tip: take your time and listen to the gentle cues</p>
@@ -533,7 +548,7 @@
     </div>
   </div>
 
-  <div class="overlay hidden" id="settings">
+  <div class="overlay hidden" id="settings" role="dialog" aria-modal="true" aria-label="Settings">
     <div class="sheet paper">
       <h2>Settings</h2>
       <p class="lede" id="cloudStatus">Saved locally. Steam Cloud will sync automatically when available.</p>

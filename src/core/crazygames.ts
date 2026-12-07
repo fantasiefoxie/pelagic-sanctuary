@@ -61,7 +61,8 @@ export async function initCrazyGames(): Promise<void> {
   if (!sdk) return;
   try {
     await sdk.init();
-  } catch {
+  } catch (error) {
+    console.warn('[pelagic-crazygames] SDK init failed', error);
     return;
   }
   ready = sdk.environment === 'crazygames' || sdk.environment === 'local';

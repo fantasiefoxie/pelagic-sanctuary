@@ -1,30 +1,38 @@
 import { spawn } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { chromium } from 'playwright';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 const catalog = JSON.parse(readFileSync('src/data/creatures.json', 'utf8'));
 const missingBiology = catalog.creatures.filter((creature) => !Array.isArray(creature.bioFunctions) || creature.bioFunctions.length === 0);
 
 const PORT = 4173;
 const URL = `http://127.0.0.1:${PORT}/`;
+// Cross-platform scratch dir (the old hardcoded '/tmp/opencode' does not exist on Windows).
+const OUT_DIR = path.join(os.tmpdir(), 'pelagic-verification');
+mkdirSync(OUT_DIR, { recursive: true });
 const errors = [];
 const warnings = [];
 const shots = [];
 
 async function screenshot(page, path) {
   try {
-    await page.screenshot({ path, timeout: 8000 });
+    await page.screenshot({ path, timeout: 20000 });
     shots.push(path);
   } catch {
     warnings.push(`screenshot unavailable: ${path}`);
   }
 }
 
-const server = spawn(process.execPath, ['node_modules/vite/bin/vite.js', 'preview', '--host', '127.0.0.1', '--port', String(PORT)], {
+// --strictPort: fail loudly instead of silently serving on 4174 while tests hit a stale server on 4173.
+const server = spawn(process.execPath, ['node_modules/vite/bin/vite.js', 'preview', '--host', '127.0.0.1', '--port', String(PORT), '--strictPort'], {
   cwd: process.cwd(),
   stdio: ['ignore', 'pipe', 'pipe'],
 });
+let serverExited = false;
+server.on('exit', () => { serverExited = true; });
 server.stderr.on('data', (chunk) => {
   const text = String(chunk);
   if (/error/i.test(text)) errors.push(`server: ${text.trim()}`);
@@ -32,6 +40,7 @@ server.stderr.on('data', (chunk) => {
 
 async function waitForServer() {
   for (let i = 0; i < 60; i += 1) {
+    if (serverExited) throw new Error(`preview server exited early — port ${PORT} is likely held by a stale preview server; kill it and retry`);
     try {
       const response = await fetch(URL);
       if (response.ok) return;
@@ -40,7 +49,7 @@ async function waitForServer() {
     }
     await sleep(250);
   }
-  throw new Error('preview server did not start');
+  throw new Error(`preview server did not start on port ${PORT} within 15s`);
 }
 
 let browser;
@@ -71,7 +80,7 @@ try {
   const bioCards = await page.locator('#grid .card').count();
   if (bioCards < 1 || bioCards >= cards) errors.push(`biology filter failed: ${bioCards} of ${cards}`);
   await page.locator('#bioFilter').selectOption('all');
-  await screenshot(page, '/tmp/opencode/pelagic-menu.png');
+  await screenshot(page, path.join(OUT_DIR, 'pelagic-menu.png'));
 
   await page.locator('#sort').selectOption('name');
   await page.waitForTimeout(200);
@@ -90,15 +99,37 @@ try {
   await page.keyboard.down('KeyW');
   await page.waitForTimeout(1300);
   await page.keyboard.up('KeyW');
-  await page.keyboard.press('KeyE');
-  await page.keyboard.press('KeyQ');
-  await page.keyboard.press('KeyR');
-  await page.keyboard.press('KeyT');
-  await page.keyboard.press('KeyF');
+  // Space the action keys 200ms apart (manager probe): back-to-back presses wedge
+  // Playwright's click on #muteBtn in headless swiftshader. Root cause (probed):
+  // KeyF's photo capture does a synchronous render + toDataURL + download, after
+  // which in-page rAF/timer callbacks stall (game frames froze 124->128 in 15s and
+  // a 50ms setInterval recorder never fired) while a click actionability wait is
+  // pending, so the rAF-based stability check never passes and click() times out
+  // at 30s. The button itself never moves or gets covered: rect stayed
+  // (1176,12,42x42) and elementFromPoint at its centre was the button at every
+  // sample. With gaps the click succeeds in ~120ms. Not a game bug — test fix.
+  for (const key of ['KeyE', 'KeyQ', 'KeyR', 'KeyT', 'KeyF']) {
+    await page.keyboard.press(key);
+    await page.waitForTimeout(200);
+  }
+  // Let the photograph transient (body.photo-mode, ~1.1s) clear before clicking.
+  // Poll from Node via evaluate: in-page timers/rAF are exactly what stalls after
+  // the photo capture, so waitForFunction(setInterval) never observes the clear,
+  // while repeated evaluate calls pump the headless page's frame loop (probed:
+  // frames advance and photo-mode clears ~1s under evaluate polling).
+  {
+    const deadline = Date.now() + 20000;
+    for (;;) {
+      const photoMode = await page.evaluate(() => document.body.classList.contains('photo-mode')).catch(() => true);
+      if (!photoMode) break;
+      if (Date.now() > deadline) { warnings.push('photo-mode did not clear before mute click'); break; }
+      await page.waitForTimeout(200);
+    }
+  }
   await page.locator('#muteBtn').click();
   await page.locator('#muteBtn').click();
   await page.waitForTimeout(900);
-  await screenshot(page, '/tmp/opencode/pelagic-play.png');
+  await screenshot(page, path.join(OUT_DIR, 'pelagic-play.png'));
 
   const hudVisible = await page.evaluate(() => {
     const canvas = document.getElementById('hud');
@@ -112,19 +143,28 @@ try {
   });
   if (!hudVisible) errors.push('HUD canvas appears empty');
 
+  // Poll overlay open-state from Node (evaluate pumps the headless frame loop,
+  // same rationale as the photo-mode poll above): a fixed 250ms wait flaked
+  // under heavy host CPU load in independent verification.
+  const waitOverlayOpen = async (selector) => {
+    const deadline = Date.now() + 10000;
+    for (;;) {
+      const open = await page.locator(selector).evaluate((node) => !node.classList.contains('hidden')).catch(() => false);
+      if (open) return true;
+      if (Date.now() > deadline) return false;
+      await page.waitForTimeout(200);
+    }
+  };
   await page.keyboard.press('KeyM');
-  await page.waitForTimeout(250);
-  const guideOpen = await page.locator('#guide').evaluate((node) => !node.classList.contains('hidden'));
+  const guideOpen = await waitOverlayOpen('#guide');
   if (!guideOpen) errors.push('field guide did not open');
   await page.locator('#guideClose').click();
   await page.waitForTimeout(200);
   await page.keyboard.press('KeyP');
-  await page.waitForTimeout(250);
-  const pauseOpen = await page.locator('#pause').evaluate((node) => !node.classList.contains('hidden'));
+  const pauseOpen = await waitOverlayOpen('#pause');
   if (!pauseOpen) errors.push('pause menu did not open');
   await page.locator('#atlasOpen').click();
-  await page.waitForTimeout(250);
-  const atlasOpen = await page.locator('#atlas').evaluate((node) => !node.classList.contains('hidden'));
+  const atlasOpen = await waitOverlayOpen('#atlas');
   if (!atlasOpen) errors.push('world atlas did not open');
   await page.locator('#atlasClose').click();
   await page.waitForTimeout(150);

@@ -17,6 +17,7 @@ interface Elements {
   bioFilter: HTMLSelectElement;
   artBtn: HTMLButtonElement;
   pixelPortrait: HTMLImageElement;
+  thumbPortrait: HTMLImageElement;
   count: HTMLElement;
   name: HTMLElement;
   sci: HTMLElement;
@@ -43,6 +44,14 @@ interface Elements {
   rarity: HTMLElement;
   mark: HTMLElement;
   chips: HTMLButtonElement[];
+}
+
+function fishThumbSlug(scientific: string): string {
+  return scientific.toLowerCase().replace(/ /g, '_').replace(/[^a-z0-9_]/g, '');
+}
+
+function fishThumbUrl(slug: string): string {
+  return `${import.meta.env.BASE_URL}assets/fish-thumbs/${slug}.webp`;
 }
 
 function drawCardArt(canvas: HTMLCanvasElement, def: CreatureDef): void {
@@ -225,6 +234,7 @@ export class Interface {
   private sanctuaryTier = 0;
   private query = '';
   private discovered = new Set<string>();
+  private failedThumbs = new Set<string>();
   private toastTimer = 0;
   private uiRng = new Rng(0x5eed1234);
   private journal: JournalStats = { meals: 0, bonds: 0, duels: 0, escapes: 0, photographs: 0, deepest: 0, minutes: 0, habitats: [], bestDepth: {}, encounters: {} };
@@ -248,6 +258,7 @@ export class Interface {
       bioFilter: byId('bioFilter') as HTMLSelectElement,
       artBtn: byId('artBtn') as HTMLButtonElement,
       pixelPortrait: byId('pixelPortrait') as HTMLImageElement,
+      thumbPortrait: byId('thumbPortrait') as HTMLImageElement,
       count: byId('count'),
       name: byId('dName'),
       sci: byId('dSci'),
@@ -356,6 +367,16 @@ export class Interface {
         this.callbacks.onPlay(this.selected);
       }
     }) as EventListener);
+    this.listen(this.el.thumbPortrait, 'load', (() => {
+      if (this.el.thumbPortrait.dataset.slug) this.el.thumbPortrait.classList.add('loaded');
+    }) as EventListener);
+    this.listen(this.el.thumbPortrait, 'error', (() => {
+      const slug = this.el.thumbPortrait.dataset.slug;
+      if (slug) this.failedThumbs.add(slug);
+      this.el.thumbPortrait.classList.remove('loaded');
+      this.el.thumbPortrait.removeAttribute('src');
+      delete this.el.thumbPortrait.dataset.slug;
+    }) as EventListener);
     this.listen(this.el.play, 'click', (() => this.callbacks.onPlay(this.selected)) as EventListener);
     this.listen(this.el.random, 'click', (() => {
       const pick = this.filtered[Math.floor(this.uiRng.next() * this.filtered.length)] ?? this.selected;
@@ -424,6 +445,20 @@ export class Interface {
     if (!this.el.menu.classList.contains('hidden')) this.select(this.selected);
   }
 
+  private updateThumbPortrait(def: CreatureDef): void {
+    const slug = fishThumbSlug(def.scientific);
+    const img = this.el.thumbPortrait;
+    img.classList.remove('loaded');
+    if (!slug || this.failedThumbs.has(slug)) {
+      delete img.dataset.slug;
+      img.removeAttribute('src');
+      return;
+    }
+    img.dataset.slug = slug;
+    img.src = fishThumbUrl(slug);
+    if (img.complete && img.naturalWidth > 0) img.classList.add('loaded');
+  }
+
   private applyArt(): void {
     this.el.grid.classList.toggle('pixel', this.pixelArt);
     this.el.menu.classList.toggle('pixel', this.pixelArt);
@@ -450,7 +485,27 @@ export class Interface {
       pixel.className = 'pixel-art';
       pixel.alt = '';
       pixel.src = pixelSprites[def.body as keyof typeof pixelSprites] ?? '';
-      swatch.append(art, pixel);
+      const thumbSlug = fishThumbSlug(def.scientific);
+      let thumb: HTMLImageElement | null = null;
+      if (thumbSlug && !this.failedThumbs.has(thumbSlug)) {
+        thumb = document.createElement('img');
+        thumb.className = 'fish-thumb';
+        thumb.alt = '';
+        thumb.setAttribute('aria-hidden', 'true');
+        thumb.loading = 'lazy';
+        thumb.dataset.slug = thumbSlug;
+        thumb.addEventListener('load', () => {
+          if (thumb?.dataset.slug === thumbSlug) thumb.classList.add('loaded');
+        });
+        thumb.addEventListener('error', () => {
+          this.failedThumbs.add(thumbSlug);
+          thumb?.remove();
+        });
+        thumb.src = fishThumbUrl(thumbSlug);
+        if (thumb.complete && thumb.naturalWidth > 0) thumb.classList.add('loaded');
+      }
+      if (thumb) swatch.append(art, thumb, pixel);
+      else swatch.append(art, pixel);
       const name = document.createElement('div');
       name.className = 'nm';
       name.textContent = def.name;
@@ -571,6 +626,7 @@ export class Interface {
       this.el.traits.append(badge);
     }
     this.el.pixelPortrait.src = pixelSprites[def.body as keyof typeof pixelSprites] ?? '';
+    this.updateThumbPortrait(def);
     this.el.bio.replaceChildren();
     const notesLabel = document.createElement('div');
     notesLabel.className = 'section-label';

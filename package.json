@@ -35,7 +35,7 @@
     "roughjs": "^4.6.6",
     "seeded-random-utilities": "^2.0.1",
     "simplex-noise": "^4.0.3",
-    "three": "^0.180.0",
+    "three": "^0.187.0",
     "three-custom-shader-material": "^6.4.0",
     "three-mesh-bvh": "^0.10.0",
     "three.quarks": "^0.18.0",
@@ -46,7 +46,7 @@
   "devDependencies": {
     "@electron/packager": "^20.3.1",
     "@ne9roni/piskel-cli": "^1.1.1",
-    "@types/three": "^0.180.0",
+    "@types/three": "^0.187.0",
     "electron": "^45.5.0",
     "playwright": "^1.65.1",
     "typescript": "^5.9.2",

@@ -1,5 +1,8 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { EXRLoader } from 'three/examples/jsm/loaders/EXRLoader.js';
+import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { createNoise2D } from 'simplex-noise';
 import { InstancedMesh2 } from '@three.ez/instanced-mesh';
 import { acceleratedRaycast, computeBoundsTree, disposeBoundsTree } from 'three-mesh-bvh';
@@ -48,6 +51,99 @@ interface FloraSpawns {
   anemone: THREE.Matrix4[];
 }
 
+/**
+ * Forward direction of the ambient fish GLBs along their local X axis.
+ * The models' longest axis is X and the head is assumed to be at +X:
+ * the model forward vector is FISH_FORWARD_X_SIGN * (+X). Flip this single
+ * constant to -1 if a screenshot check shows the fish swimming backwards.
+ */
+export const FISH_FORWARD_X_SIGN = 1;
+
+const FISH_ACTIVATION_RADIUS = 220;
+const FISH_ACTIVATION_RADIUS_SQ = FISH_ACTIVATION_RADIUS * FISH_ACTIVATION_RADIUS;
+
+interface KenneyPropSpec {
+  /** Asset base name; on disk files carry a `nature-kit__` prefix (see loader fallback). */
+  name: string;
+  kind: 'rock' | 'plant';
+  /** Number of clones to place for this prototype. */
+  clones: number;
+}
+
+// Clone counts total 26 rocks + 18 plants when every prototype loads.
+const KENNEY_PROP_SPECS: readonly KenneyPropSpec[] = [
+  { name: 'ground_riverRocks', kind: 'rock', clones: 7 },
+  { name: 'cliff_rock', kind: 'rock', clones: 7 },
+  { name: 'cliff_large_rock', kind: 'rock', clones: 6 },
+  { name: 'rock_largeA', kind: 'rock', clones: 6 },
+  { name: 'plant_bush', kind: 'plant', clones: 9 },
+  { name: 'plant_bushLarge', kind: 'plant', clones: 9 },
+];
+
+interface PropPlacement {
+  x: number;
+  z: number;
+  yaw: number;
+  /** Desired longest dimension in metres after Box3 normalisation. */
+  target: number;
+}
+
+interface PropPlan {
+  spec: KenneyPropSpec;
+  placements: PropPlacement[];
+}
+
+interface AmbientFishSpec {
+  /** File slug under assets/fish-glb/. */
+  slug: string;
+  /** creatures.json `size` for this scientific name; target length is this clamped to 0.8-7 m. */
+  catalogSize: number;
+}
+
+// Target lengths derive from src/data/creatures.json `size` (by scientific
+// name), clamped to 0.8-7 m: Boreogadus saida 0.25, Carcharodon carcharias 5.0,
+// Chaenocephalus aceratus 0.5, Hippocampus kuda 0.2, Macropinna microstoma 0.15,
+// Mobula birostris 7.0, Mola mola 2.5, Paracanthurus hepatus 0.31,
+// Psychrolutes marcidus 0.3, Pterois volitans 0.38, Rhincodon typus 11.0,
+// Thunnus albacares 1.8.
+const AMBIENT_FISH_SPECS: readonly AmbientFishSpec[] = [
+  { slug: 'boreogadus_saida', catalogSize: 0.25 },
+  { slug: 'carcharodon_carcharias', catalogSize: 5.0 },
+  { slug: 'chaenocephalus_aceratus', catalogSize: 0.5 },
+  { slug: 'hippocampus_kuda', catalogSize: 0.2 },
+  { slug: 'macropinna_microstoma', catalogSize: 0.15 },
+  { slug: 'mobula_birostris', catalogSize: 7.0 },
+  { slug: 'mola_mola', catalogSize: 2.5 },
+  { slug: 'paracanthurus_hepatus', catalogSize: 0.31 },
+  { slug: 'psychrolutes_marcidus', catalogSize: 0.3 },
+  { slug: 'pterois_volitans', catalogSize: 0.38 },
+  { slug: 'rhincodon_typus', catalogSize: 11.0 },
+  { slug: 'thunnus_albacares', catalogSize: 1.8 },
+];
+
+interface AmbientFish {
+  slug: string;
+  /** Normalised body length in metres. */
+  length: number;
+  /** Outer transform group (yaw/roll/bob applied here), child of fishGroup. */
+  group: THREE.Group;
+  /** Centre of the circular swim path. */
+  centre: THREE.Vector3;
+  /** Centre depth (world y) before bob. */
+  baseY: number;
+  /** Swim circle radius in metres. */
+  radius: number;
+  /** Current angle on the swim circle. */
+  angle: number;
+  /** Signed angular speed in rad/s (sign = orbit direction). */
+  signedAngularSpeed: number;
+  /** Roll into the turn in radians, clamped to +/-0.2. */
+  bank: number;
+  bobPhase: number;
+  bobFrequency: number;
+  loaded: boolean;
+}
+
 export class OceanWorld {
   readonly scene = new THREE.Scene();
   readonly sun: THREE.DirectionalLight;
@@ -85,13 +181,24 @@ export class OceanWorld {
   private woodMaterial: THREE.MeshStandardMaterial;
   private bubbleMaterial: THREE.MeshBasicMaterial;
   private bubbleGeometry: THREE.SphereGeometry;
+  private envSourceTexture: THREE.DataTexture | null = null;
+  private envRenderTarget: THREE.WebGLCubeRenderTarget | null = null;
+  private envDisposed = false;
+  private propsGroup = new THREE.Group();
+  private fishGroup = new THREE.Group();
+  private gltfLoader: GLTFLoader | null = null;
+  private glbDisposed = false;
+  private propPlans: PropPlan[] = [];
+  private propPrototypes: THREE.Object3D[] = [];
+  private fishPrototypes: THREE.Object3D[] = [];
+  private fishes: AmbientFish[] = [];
   private kelpGeometry: THREE.BufferGeometry;
   private grassGeometry: THREE.BufferGeometry;
   private coralGeometry: THREE.BufferGeometry;
   private rockGeometry: THREE.BufferGeometry;
   private anemoneGeometry: THREE.BufferGeometry;
 
-  constructor(seed: number) {
+  constructor(seed: number, renderer?: THREE.WebGLRenderer) {
     this.rng = new Rng(seed);
     this.noise2D = createNoise2D(() => this.rng.next());
     this.scene.background = this.fogDay.clone();
@@ -159,6 +266,14 @@ export class OceanWorld {
     this.anemoneGeometry = this.makeAnemoneGeometry();
 
     this.rebuildChunks(0, 0);
+    this.scene.add(this.propsGroup, this.fishGroup);
+    // Placement plans are computed synchronously from forked seeded streams
+    // so async load completion order can never change the layout.
+    this.buildPropPlans();
+    this.buildFishPlans();
+    void this.loadEnvironment(renderer);
+    void this.loadKenneyProps();
+    void this.loadAmbientFish();
   }
 
   get time(): number {
@@ -369,11 +484,11 @@ export class OceanWorld {
     return points;
   }
 
-  currentAt(x: number, z: number, time: number): THREE.Vector3 {
+  currentAt(x: number, z: number, time: number, out?: THREE.Vector3): THREE.Vector3 {
     const angle = this.noise2D(x * 0.005 + time * 0.015, z * 0.005) * Math.PI * 2;
     const strength = 0.18 + Math.abs(this.noise2D(x * 0.012, z * 0.012 + time * 0.01)) * 0.55;
     const flow = strength * this.currentScale;
-    return new THREE.Vector3(Math.cos(angle) * flow, Math.sin(angle * 0.7) * flow * 0.18, Math.sin(angle) * flow);
+    return (out ?? new THREE.Vector3()).set(Math.cos(angle) * flow, Math.sin(angle * 0.7) * flow * 0.18, Math.sin(angle) * flow);
   }
 
   seabedAt(x: number, z: number): number {
@@ -835,6 +950,7 @@ export class OceanWorld {
       if (shaft.position.z < playerPosition.z - 380) shaft.position.z += 760;
       if (shaft.position.z > playerPosition.z + 380) shaft.position.z -= 760;
     }
+    this.updateAmbientFish(motionDt, playerPosition);
     this.rebuildChunks(playerPosition.x, playerPosition.z);
   }
 
@@ -851,7 +967,315 @@ export class OceanWorld {
     return this.dayPhase;
   }
 
+  private getGltfLoader(): GLTFLoader {
+    if (!this.gltfLoader) {
+      const loader = new GLTFLoader();
+      // Kenney props require EXT_meshopt_compression; fish GLBs use it too.
+      loader.setMeshoptDecoder(MeshoptDecoder);
+      this.gltfLoader = loader;
+    }
+    return this.gltfLoader;
+  }
+
+  private async loadGltfWithFallback(urls: readonly string[]): Promise<GLTF> {
+    let lastError: unknown;
+    for (const url of urls) {
+      try {
+        return await this.getGltfLoader().loadAsync(url);
+      } catch (e: unknown) {
+        lastError = e;
+      }
+    }
+    throw lastError;
+  }
+
+  private buildPropPlans(): void {
+    const rng = this.rng.fork(0x2f6e2b1);
+    this.propPlans = KENNEY_PROP_SPECS.map((spec) => {
+      const placements: PropPlacement[] = [];
+      let attempts = 0;
+      while (placements.length < spec.clones && attempts < spec.clones * 12) {
+        attempts += 1;
+        const angle = rng.range(0, Math.PI * 2);
+        const radius = Math.sqrt(rng.next()) * 130;
+        const x = Math.cos(angle) * radius;
+        const z = Math.sin(angle) * radius;
+        if (Math.hypot(x, z) < 10) continue; // keep the spawn area clear
+        placements.push({
+          x,
+          z,
+          yaw: rng.range(0, Math.PI * 2),
+          target: spec.kind === 'rock' ? rng.range(2.5, 6) : rng.range(1.5, 3.5),
+        });
+      }
+      return { spec, placements };
+    });
+  }
+
+  private buildFishPlans(): void {
+    const rng = this.rng.fork(0x51ed270b);
+    for (const spec of AMBIENT_FISH_SPECS) {
+      const length = clamp(spec.catalogSize, 0.8, 7);
+      // Angular speed ~1.5/length rad/s (bigger fish orbit slower), capped so
+      // the clamped 0.8 m species do not spin implausibly fast.
+      const angularSpeed = clamp(1.5 / length, 0.08, 0.45);
+      for (let i = 0; i < 2; i += 1) {
+        const angle = rng.range(0, Math.PI * 2);
+        // Bias centres toward the spawn/early-wander area (median ~30 m):
+        // a uniform disc put most fish beyond view distance of a new player.
+        const centreRadius = Math.pow(rng.next(), 1.6) * 95;
+        const cx = Math.cos(angle) * centreRadius;
+        const cz = Math.sin(angle) * centreRadius;
+        // World y: surface is ~0 (water mesh at y=0.2 + tide). Keep the centre
+        // 3 m off seabed/surface, plus 0.6 m margin for the bob so the bob
+        // itself stays inside the seabed+3 .. surface-3 band when possible.
+        const seabed = this.heightAt(cx, cz);
+        const lo = seabed + 3.6;
+        const hi = -3.6;
+        // Bias toward the upper water column (where the camera usually is):
+        // pow(u, 1.4) skews the pick toward hi (near-surface) while still
+        // scattering some fish deeper.
+        const baseY = hi > lo ? hi - (hi - lo) * Math.pow(rng.next(), 1.4) : (lo + hi) / 2;
+        const signedAngularSpeed = angularSpeed * rng.sign();
+        const group = new THREE.Group();
+        // Yaw first, then roll about the (local) forward X axis.
+        group.rotation.order = 'YXZ';
+        const fish: AmbientFish = {
+          slug: spec.slug,
+          length,
+          group,
+          centre: new THREE.Vector3(cx, baseY, cz),
+          baseY,
+          radius: rng.range(5, 13),
+          angle: rng.range(0, Math.PI * 2),
+          signedAngularSpeed,
+          // Bank into the turn proportional to turn rate, clamped to +/-0.2 rad.
+          bank: clamp(signedAngularSpeed * 0.9, -0.2, 0.2),
+          bobPhase: rng.range(0, Math.PI * 2),
+          bobFrequency: rng.range(0.25, 0.5),
+          loaded: false,
+        };
+        this.fishes.push(fish);
+        this.fishGroup.add(group);
+        this.placeFish(fish);
+      }
+    }
+  }
+
+  private placeFish(fish: AmbientFish): void {
+    const x = fish.centre.x + Math.cos(fish.angle) * fish.radius;
+    const z = fish.centre.z + Math.sin(fish.angle) * fish.radius;
+    const y = fish.baseY + Math.sin(this.clock * fish.bobFrequency + fish.bobPhase) * 0.6;
+    // Tangent velocity of the circular swim (sign included in angular speed).
+    const vx = -Math.sin(fish.angle) * fish.signedAngularSpeed;
+    const vz = Math.cos(fish.angle) * fish.signedAngularSpeed;
+    const dirX = vx * FISH_FORWARD_X_SIGN;
+    const dirZ = vz * FISH_FORWARD_X_SIGN;
+    fish.group.position.set(x, y, z);
+    // rotation.y maps local +X to (cos, 0, -sin); solve for the heading yaw.
+    fish.group.rotation.y = Math.atan2(-dirZ, dirX);
+    fish.group.rotation.x = fish.bank;
+    fish.group.rotation.z = 0;
+  }
+
+  private updateAmbientFish(motionDt: number, playerPosition: THREE.Vector3): void {
+    for (const fish of this.fishes) {
+      if (!fish.loaded) continue;
+      const dx = fish.centre.x - playerPosition.x;
+      const dy = fish.centre.y - playerPosition.y;
+      const dz = fish.centre.z - playerPosition.z;
+      if (dx * dx + dy * dy + dz * dz > FISH_ACTIVATION_RADIUS_SQ) continue;
+      // motionDt is 0 when motionScale is 0, which freezes angle and (via
+      // this.clock) the bob, so positions stay put under reduced motion.
+      fish.angle += fish.signedAngularSpeed * motionDt;
+      this.placeFish(fish);
+    }
+  }
+
+  private async loadKenneyProps(): Promise<void> {
+    const base = `${import.meta.env.BASE_URL}assets/props/kenney/`;
+    await Promise.all(
+      this.propPlans.map(async (plan) => {
+        const { spec } = plan;
+        let gltf: GLTF;
+        try {
+          // On-disk filenames carry a `nature-kit__` prefix; the unprefixed
+          // packet name is tried as a fallback. Either way only one warning.
+          gltf = await this.loadGltfWithFallback([
+            `${base}nature-kit__${spec.name}.glb`,
+            `${base}${spec.name}.glb`,
+          ]);
+        } catch {
+          if (!this.glbDisposed) console.warn(`[pelagic-world] prop unavailable: ${spec.name}`);
+          return;
+        }
+        if (this.glbDisposed) {
+          this.disposeObjectResources(gltf.scene);
+          return;
+        }
+        this.propPrototypes.push(gltf.scene);
+        this.placePropClones(plan, gltf.scene);
+      }),
+    );
+  }
+
+  private placePropClones(plan: PropPlan, prototype: THREE.Object3D): void {
+    const box = new THREE.Box3().setFromObject(prototype, true);
+    const size = box.getSize(new THREE.Vector3());
+    const center = box.getCenter(new THREE.Vector3());
+    const longest = Math.max(size.x, size.y, size.z);
+    if (!Number.isFinite(longest) || longest <= 0) return;
+    for (const placement of plan.placements) {
+      const scale = placement.target / longest;
+      const holder = new THREE.Group();
+      // clone() shares geometry/materials with the prototype by default.
+      const inner = prototype.clone(true);
+      // Centre x/z on the Box3 centre and rest the Box3 bottom on the holder
+      // origin (holder is then sunk 8% of the scaled height into the seabed).
+      inner.position.set(-center.x, -box.min.y, -center.z);
+      holder.add(inner);
+      holder.scale.setScalar(scale);
+      holder.rotation.y = placement.yaw;
+      const floorY = this.seabedAt(placement.x, placement.z);
+      holder.position.set(placement.x, floorY - 0.08 * size.y * scale, placement.z);
+      this.propsGroup.add(holder);
+    }
+  }
+
+  private async loadAmbientFish(): Promise<void> {
+    const base = `${import.meta.env.BASE_URL}assets/fish-glb/`;
+    await Promise.all(
+      AMBIENT_FISH_SPECS.map(async (spec) => {
+        let gltf: GLTF;
+        try {
+          gltf = await this.loadGltfWithFallback([`${base}${spec.slug}.glb`]);
+        } catch {
+          if (!this.glbDisposed) console.warn(`[pelagic-world] fish unavailable: ${spec.slug}`);
+          return;
+        }
+        if (this.glbDisposed) {
+          this.disposeObjectResources(gltf.scene);
+          return;
+        }
+        this.fishPrototypes.push(gltf.scene);
+        this.placeFishClones(spec, gltf.scene);
+      }),
+    );
+  }
+
+  private placeFishClones(spec: AmbientFishSpec, prototype: THREE.Object3D): void {
+    const box = new THREE.Box3().setFromObject(prototype, true);
+    const size = box.getSize(new THREE.Vector3());
+    const center = box.getCenter(new THREE.Vector3());
+    const longest = Math.max(size.x, size.y, size.z);
+    if (!Number.isFinite(longest) || longest <= 0) return;
+    const targetLength = clamp(spec.catalogSize, 0.8, 7);
+    const scale = targetLength / longest;
+    for (const fish of this.fishes) {
+      if (fish.slug !== spec.slug || fish.loaded) continue;
+      const inner = prototype.clone(true);
+      // Wrap so the Box3 centre sits at the outer group's origin: yaw/roll
+      // then pivot about the body centre. The wrapper carries the scale.
+      inner.position.set(-center.x, -center.y, -center.z);
+      const scaled = new THREE.Group();
+      scaled.scale.setScalar(scale);
+      scaled.add(inner);
+      fish.group.add(scaled);
+      fish.loaded = true;
+      this.placeFish(fish);
+    }
+  }
+
+  private collectDisposableResources(
+    root: THREE.Object3D,
+    geometries: Set<THREE.BufferGeometry>,
+    materials: Set<THREE.Material>,
+  ): void {
+    root.traverse((object) => {
+      const mesh = object as THREE.Mesh;
+      if (mesh.geometry) geometries.add(mesh.geometry);
+      const material = mesh.material as THREE.Material | THREE.Material[] | undefined;
+      if (Array.isArray(material)) {
+        for (const item of material) materials.add(item);
+      } else if (material) {
+        materials.add(material);
+      }
+    });
+  }
+
+  private disposeObjectResources(root: THREE.Object3D): void {
+    const geometries = new Set<THREE.BufferGeometry>();
+    const materials = new Set<THREE.Material>();
+    this.collectDisposableResources(root, geometries, materials);
+    for (const geometry of geometries) geometry.dispose();
+    for (const material of materials) material.dispose();
+  }
+
+  private loadEnvironment(renderer?: THREE.WebGLRenderer): void {
+    new EXRLoader()
+      .loadAsync(`${import.meta.env.BASE_URL}assets/env/aristea_wreck_1k.exr`)
+      .then((texture) => {
+        if (this.envDisposed) {
+          texture.dispose();
+          return;
+        }
+        texture.mapping = THREE.EquirectangularReflectionMapping;
+        if (renderer) {
+          const pmrem = new THREE.PMREMGenerator(renderer);
+          try {
+            const renderTarget = pmrem.fromEquirectangular(texture);
+            this.envRenderTarget = renderTarget;
+            this.scene.environment = renderTarget.texture;
+          } finally {
+            // PMREMGenerator.dispose() does not dispose returned PMREMs (caller owns them).
+            pmrem.dispose();
+            texture.dispose();
+          }
+        } else {
+          // No renderer handle in OceanWorld: assigning the equirect texture directly is
+          // safe — the renderer lazily PMREM-converts it (WebGLCubeUVMaps.getPMREM) on
+          // first render and disposes that conversion when this texture is disposed.
+          this.envSourceTexture = texture;
+          this.scene.environment = texture;
+        }
+        this.scene.environmentIntensity = 0.4;
+      })
+      .catch((e: unknown) => {
+        console.warn('[pelagic-world] env HDRI unavailable', e);
+      });
+  }
+
   dispose(): void {
+    this.envDisposed = true;
+    // Checked by the GLB loaders: loads resolving after this point dispose
+    // their resources immediately and are never added to the scene.
+    this.glbDisposed = true;
+    this.scene.remove(this.propsGroup, this.fishGroup);
+    {
+      const geometries = new Set<THREE.BufferGeometry>();
+      const materials = new Set<THREE.Material>();
+      this.collectDisposableResources(this.propsGroup, geometries, materials);
+      this.collectDisposableResources(this.fishGroup, geometries, materials);
+      // Prototypes share resources with their clones; the Sets ensure each
+      // unique geometry/material is disposed exactly once.
+      for (const prototype of this.propPrototypes) {
+        this.collectDisposableResources(prototype, geometries, materials);
+      }
+      for (const prototype of this.fishPrototypes) {
+        this.collectDisposableResources(prototype, geometries, materials);
+      }
+      for (const geometry of geometries) geometry.dispose();
+      for (const material of materials) material.dispose();
+    }
+    this.propPrototypes.length = 0;
+    this.fishPrototypes.length = 0;
+    this.propPlans.length = 0;
+    this.fishes.length = 0;
+    if (this.scene.environment) this.scene.environment = null;
+    this.envRenderTarget?.dispose();
+    this.envRenderTarget = null;
+    this.envSourceTexture?.dispose();
+    this.envSourceTexture = null;
     for (const chunk of this.chunks.values()) {
       this.scene.remove(chunk.group);
       this.disposeGroup(chunk.group, chunk.swayMaterials);

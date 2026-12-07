@@ -90,6 +90,17 @@ export class Ecosystem {
   private byZone: Record<Zone, CreatureDef[]>;
   private accumulator = 0;
   private scratch = new THREE.Object3D();
+  // Reused steering/overlap scratches: each is written and fully consumed within
+  // a single agent iteration and never stored/returned beyond it.
+  private steerScratch = new THREE.Vector3();
+  private wanderOffsetScratch = new THREE.Vector3();
+  private flockCenterScratch = new THREE.Vector3();
+  private flockAlignmentScratch = new THREE.Vector3();
+  private separationScratch = new THREE.Vector3();
+  private currentScratch = new THREE.Vector3();
+  private overlapDeltaScratch = new THREE.Vector3();
+  private overlapAwayScratch = new THREE.Vector3();
+  private foodColorScratch = new THREE.Color();
   private inkCloud: THREE.Mesh;
   private inkLife = 0;
   private lureTimer = 0;
@@ -244,7 +255,7 @@ export class Ecosystem {
       this.scratch.scale.setScalar(scale);
       this.scratch.updateMatrix();
       this.foodMesh.setMatrixAt(i, this.scratch.matrix);
-      this.foodMesh.setColorAt(i, new THREE.Color(FOOD_COLOR[food.type]));
+      this.foodMesh.setColorAt(i, this.foodColorScratch.set(FOOD_COLOR[food.type]));
     }
     this.foodMesh.instanceMatrix.needsUpdate = true;
     if (this.foodMesh.instanceColor) this.foodMesh.instanceColor.needsUpdate = true;
@@ -375,6 +386,13 @@ export class Ecosystem {
       (this.inkCloud.material as THREE.MeshBasicMaterial).opacity = Math.min(0.62, this.inkLife * 0.26);
     }
 
+    // One spatial grid per update, shared by the decide, duel and overlap phases:
+    // dt is capped at 0.05 above, so no agent moves a full 10-unit cell within one
+    // update (duels do not move agents at all, and resolveOverlaps already worked
+    // against its own start-of-phase grid). Agents removed mid-loop are flagged
+    // dead so stale buckets still holding them are skipped by the dead checks.
+    const frameGrid = this.spatialGrid();
+
     for (let i = this.agents.length - 1; i >= 0; i -= 1) {
       const agent = this.agents[i];
       if (agent.dead) {
@@ -385,6 +403,7 @@ export class Ecosystem {
       }
       const distance = agent.position.distanceTo(player.position);
       if (distance > 230) {
+        agent.dead = true;
         this.group.remove(agent.rig.root);
         agent.rig.dispose();
         this.agents.splice(i, 1);
@@ -409,7 +428,7 @@ export class Ecosystem {
       const threatRange = detectionRange(player.def) * (player.currentSpeed > 6 ? 1.25 : 1);
       const playerThreat = !hidden && distance < threatRange && player.def.stats.health > agent.def.stats.health * 1.3 && player.def.behavior.aggression > 0.5;
       const isPredator = agent.def.behavior.aggression > 0.65;
-      const steer = new THREE.Vector3();
+      const steer = this.steerScratch.set(0, 0, 0);
       let speedScale = 0.5;
       if (agent.duelTimer > 0 || agent.escapeBoost > 0) speedScale *= 1.3;
 
@@ -423,8 +442,7 @@ export class Ecosystem {
         threatAgent = null;
         preyDistance = 34;
         threatDistance = 26;
-        const grid = this.spatialGrid();
-        for (const other of this.nearbyAgents(agent, grid)) {
+        for (const other of this.nearbyAgents(agent, frameGrid)) {
           if (other === agent || other.dead) continue;
           const gap = other.position.distanceTo(agent.position);
           if (isPredator && other.def.size < agent.def.size * 0.72 && gap < (hasBio(agent.def, 'electroreception') ? 46 : preyDistance)) {
@@ -472,20 +490,20 @@ export class Ecosystem {
         agent.alert = damp(agent.alert, 0, 1.2, safeDt);
         steer.copy(agent.wander).sub(agent.position);
         if (steer.length() < 4) {
-          agent.wander.copy(agent.position).add(new THREE.Vector3(this.rng.range(-40, 40), this.rng.range(-10, 10), this.rng.range(-40, 40)));
+          agent.wander.copy(agent.position).add(this.wanderOffsetScratch.set(this.rng.range(-40, 40), this.rng.range(-10, 10), this.rng.range(-40, 40)));
         }
         steer.normalize();
         if (agent.def.behavior.social > 0.6) {
           let count = 0;
-          const center = new THREE.Vector3();
-          const alignment = new THREE.Vector3();
+          const center = this.flockCenterScratch.set(0, 0, 0);
+          const alignment = this.flockAlignmentScratch.set(0, 0, 0);
           for (const other of this.agents) {
             if (other === agent || other.def.id !== agent.def.id) continue;
             const d = other.position.distanceTo(agent.position);
             if (d > 26) continue;
             center.add(other.position);
             alignment.add(other.velocity);
-            if (d < 5) steer.addScaledVector(agent.position.clone().sub(other.position).normalize(), 0.8);
+            if (d < 5) steer.addScaledVector(this.separationScratch.copy(agent.position).sub(other.position).normalize(), 0.8);
             count += 1;
           }
           if (count > 0) {
@@ -521,7 +539,7 @@ export class Ecosystem {
       }
       steer.y += (Math.sin(time * 0.4 + agent.heading) * 0.6 - agent.position.y * 0.004) * 0.3;
       steer.y = clamp(steer.y, -0.65, 0.65);
-      steer.addScaledVector(world.currentAt(agent.position.x, agent.position.z, time), agent.def.movement === 'drifting' ? 1.4 : 0.35);
+      steer.addScaledVector(world.currentAt(agent.position.x, agent.position.z, time, this.currentScratch), agent.def.movement === 'drifting' ? 1.4 : 0.35);
       steer.normalize();
 
       const cruise = (agent.def.speed * 6 + 1) * speedScale * (agent.def.movement === 'drifting' ? 0.45 : 1);
@@ -584,8 +602,8 @@ export class Ecosystem {
         }
       }
     }
-    this.updateDuels(safeDt, onDuel);
-    this.resolveOverlaps(player);
+    this.updateDuels(safeDt, frameGrid, onDuel);
+    this.resolveOverlaps(player, frameGrid);
   }
 
   private spatialGrid(cell = 10): Map<string, Agent[]> {
@@ -616,8 +634,7 @@ export class Ecosystem {
     return result;
   }
 
-  private updateDuels(dt: number, onDuel?: (message: string, kind: 'start' | 'hit' | 'win' | 'escape') => void): void {
-    const grid = this.spatialGrid();
+  private updateDuels(dt: number, grid: Map<string, Agent[]>, onDuel?: (message: string, kind: 'start' | 'hit' | 'win' | 'escape') => void): void {
     for (const agent of this.agents) {
       agent.duelTimer = Math.max(0, agent.duelTimer - dt);
       agent.duelCooldown = Math.max(0, agent.duelCooldown - dt);
@@ -675,14 +692,13 @@ export class Ecosystem {
     }
   }
 
-  private resolveOverlaps(player: Player): void {
+  private resolveOverlaps(player: Player, grid: Map<string, Agent[]>): void {
     const playerRadius = agentRadius(player.def);
-    const grid = this.spatialGrid();
     for (const a of this.agents) {
       if (a.dead) continue;
       for (const b of this.nearbyAgents(a, grid)) {
         if (b === a || b.dead) continue;
-        const delta = b.position.clone().sub(a.position);
+        const delta = this.overlapDeltaScratch.copy(b.position).sub(a.position);
         const distance = delta.length();
         const minimum = a.radius + b.radius + 0.5;
         if (distance > 0.001 && distance < minimum) {
@@ -691,7 +707,7 @@ export class Ecosystem {
           b.position.add(delta);
         }
       }
-      const away = a.position.clone().sub(player.position);
+      const away = this.overlapAwayScratch.copy(a.position).sub(player.position);
       const distance = away.length();
       const minimum = a.radius + playerRadius + 0.4;
       if (distance > 0.001 && distance < minimum) a.position.addScaledVector(away, (minimum - distance) / distance);

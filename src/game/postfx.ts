@@ -9,6 +9,9 @@ import {
 } from 'postprocessing';
 import type { Zone } from '../data/types';
 
+const HUES: Record<Zone, number> = { reef: 0.015, open: -0.01, deep: -0.055, polar: 0.04 };
+const SATURATIONS: Record<Zone, number> = { reef: 0.12, open: 0.04, deep: -0.06, polar: -0.02 };
+
 export class PostFx {
   private composer: EffectComposer;
   private bloom: BloomEffect;
@@ -24,10 +27,8 @@ export class PostFx {
   }
 
   setMood(zone: Zone, night: number, glow: number): void {
-    const hues: Record<Zone, number> = { reef: 0.015, open: -0.01, deep: -0.055, polar: 0.04 };
-    const saturations: Record<Zone, number> = { reef: 0.12, open: 0.04, deep: -0.06, polar: -0.02 };
-    this.hue.hue = hues[zone];
-    this.hue.saturation = saturations[zone] - night * 0.08 + glow * 0.04;
+    this.hue.hue = HUES[zone];
+    this.hue.saturation = SATURATIONS[zone] - night * 0.08 + glow * 0.04;
     this.bloom.intensity = 0.32 + glow * 0.55 + night * 0.18;
   }
 

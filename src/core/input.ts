@@ -56,7 +56,7 @@ export class Input {
     private stickZone: HTMLElement,
     private knob: HTMLElement,
     private touchUi: HTMLElement,
-    private buttons: { boost: HTMLElement; eat: HTMLElement; ability: HTMLElement; bond: HTMLElement },
+    private buttons: { boost: HTMLElement; eat: HTMLElement; ability: HTMLElement; bond: HTMLElement; photo?: HTMLElement },
   ) {
     this.bind();
   }
@@ -197,6 +197,14 @@ export class Input {
     action(this.buttons.eat, 'eat');
     action(this.buttons.ability, 'ability');
     action(this.buttons.bond, 'bond');
+    if (this.buttons.photo) {
+      const photoButton = this.buttons.photo;
+      this.on(photoButton, 'pointerdown', ((event: PointerEvent) => {
+        if (!this.capture(photoButton, event.pointerId)) return;
+        this.edges.photo = true;
+        event.preventDefault();
+      }) as EventListener);
+    }
   }
 
   setTouchVisible(visible: boolean): void {

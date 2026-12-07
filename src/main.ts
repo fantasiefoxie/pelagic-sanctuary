@@ -191,12 +191,14 @@ onCrazyMute((muted) => {
   }
   setMotifsMuted(audio.isMuted);
   muteBtn.textContent = audio.isMuted ? '♪̸' : '♫';
+  muteBtn.setAttribute('aria-label', audio.isMuted ? 'Unmute sound' : 'Mute sound');
 });
 const input = new Input(gameCanvas, stickZone, knob, touchUi, {
   boost: document.getElementById('tBoost') as HTMLElement,
   eat: document.getElementById('tFeed') as HTMLElement,
   ability: document.getElementById('tAbility') as HTMLElement,
   bond: document.getElementById('tBond') as HTMLElement,
+  photo: document.getElementById('tPhoto') as HTMLElement,
 });
 disposables.listen(depthBtn, 'click', (() => {
   const enabled = !input.isDepthMode;
@@ -403,6 +405,7 @@ function toggleMute(): void {
   if (audio.isMuted) tikMute();
   else tikUnmute();
   muteBtn.textContent = audio.isMuted ? '♪̸' : '♫';
+  muteBtn.setAttribute('aria-label', audio.isMuted ? 'Unmute sound' : 'Mute sound');
   showToast(audio.isMuted ? 'Sound resting' : 'Sound returning');
 }
 
@@ -619,7 +622,7 @@ async function restoreCloudRecords(): Promise<void> {
   }
   const album = await listPhotos(9).catch(() => []);
   if (album.length === 0) {
-    for (const photo of cloudSave?.photos ?? []) await savePhoto(photo.creature, photo.data).catch(() => undefined);
+    for (const photo of cloudSave?.photos ?? []) await savePhoto(photo.creature, photo.data).catch((error: unknown) => console.warn('[pelagic-save] cloud photo restore failed', error));
   }
 }
 
@@ -895,7 +898,7 @@ function startGame(def: CreatureDef, seedOverride?: number, progress?: { growth:
   clearWorld();
   activeDef = def;
   const seed = seedOverride ?? (debugFlags.has('daily') ? dailyWorldSeed() : ((catalog.worldSeed ^ hashString(def.id)) >>> 0));
-  world = new OceanWorld(seed);
+  world = new OceanWorld(seed, renderer);
   seenBio.clear();
   activeBioIds.clear();
   player = new Player(def, world, progress);
@@ -951,6 +954,7 @@ function startGame(def: CreatureDef, seedOverride?: number, progress?: { growth:
   guideBtn.classList.remove('hidden');
   pauseBtn.classList.remove('hidden');
   muteBtn.classList.remove('hidden');
+  (document.activeElement as HTMLElement | null)?.blur?.();
   showToast(`You are ${def.name}. Swim gently.`, true);
 }
 
@@ -1036,6 +1040,8 @@ function pause(openGuide = false): void {
     refreshAlbum();
   }
   else ui.showPause('tip: take your time and listen to the gentle cues');
+  const focusTarget = document.getElementById(openGuide ? 'guideClose' : 'resumeBtn');
+  focusTarget?.focus({ preventScroll: true });
 }
 
 function resume(): void {
@@ -1046,6 +1052,7 @@ function resume(): void {
   crazyGameplayStart();
   state = 'playing';
   audio.setPaused(false);
+  (document.activeElement as HTMLElement | null)?.blur?.();
 }
 
 function openGuideFromPause(): void {
@@ -1381,7 +1388,7 @@ function updatePlaying(dt: number, frame: ReturnType<Input['poll']>): void {
       if (postfx) postfx.render(0);
       else renderer.render(world.scene, camera);
       link.href = renderer.domElement.toDataURL('image/png');
-      void savePhoto(activeDef.name, link.href).catch(() => undefined);
+      void savePhoto(activeDef.name, link.href).catch((error: unknown) => console.warn('[pelagic-save] photo save failed', error));
       if (!auditMode) link.click();
     } catch {
       void 0;

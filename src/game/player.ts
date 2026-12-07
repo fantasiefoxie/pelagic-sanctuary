@@ -7,7 +7,68 @@ import { buildCreature, type CreatureRig } from './creature';
 import { clamp, clamp01, damp } from '../util/math';
 import { camouflageStrength, filterFoodBonus, filterSpeedGate, oxygenDrainMultiplier, passiveFeeding, regenMultiplier } from './biology';
 
-const tune = gameplayJson as GameplayTuning;
+interface MovementStyleModifier {
+  cruise: number;
+  boost: number;
+  buoyancy: number;
+}
+
+// Local extension of the shared gameplay tuning: every added key is optional
+// and read with a ?? fallback to the pre-data-driven value, so a stale
+// generated gameplay.json can never crash or change behaviour by omission.
+type PlayerGameplayTuning = GameplayTuning & {
+  abilities?: {
+    durations?: { camouflage?: number; shield?: number; default?: number };
+    cooldownScale?: number;
+    eatCooldown?: number;
+  };
+  needs: GameplayTuning['needs'] & {
+    earlyGrowthHungerScale?: number;
+    earlyGrowthOxygenScale?: number;
+    airBreatherDrain?: number;
+    airBreatherSpeedDrain?: number;
+    ramOxygenMoving?: number;
+    ramOxygenStill?: number;
+    ramOxygenPassive?: number;
+    oxygenStressPenalty?: number;
+    hungerSpeedDrain?: number;
+    passiveFoodBonusScale?: number;
+    boostStaminaDrain?: number;
+    boostStaminaSpeedRelief?: number;
+    staminaRecovery?: number;
+    staminaRecoveryThunniform?: number;
+    benthicStaminaRecovery?: number;
+    benthicHungerDrain?: number;
+    healthyHunger?: number;
+    healthyOxygenFraction?: number;
+    healthyStress?: number;
+    healthyRegen?: number;
+    unhealthyRegenDrain?: number;
+    starvationDamage?: number;
+    suffocationDamage?: number;
+  };
+  movement: GameplayTuning['movement'] & {
+    styles?: Partial<Record<string, Partial<MovementStyleModifier>>>;
+  };
+};
+
+const tune = gameplayJson as unknown as PlayerGameplayTuning;
+
+// Pre-data-driven style modifiers, kept only as the missing-key fallback.
+// Paddling buoyancy is the air-breather value; styleModifiers() zeroes it
+// for non-air-breathers, exactly as the old switch did.
+const FALLBACK_STYLE_MODIFIERS: Record<string, MovementStyleModifier> = {
+  thunniform: { cruise: 1.18, boost: 1.75, buoyancy: 0 },
+  anguilliform: { cruise: 0.82, boost: 1.5, buoyancy: -0.02 },
+  pulsing: { cruise: 0.55, boost: 2.1, buoyancy: 0.16 },
+  jet: { cruise: 0.7, boost: 2.3, buoyancy: 0.05 },
+  gliding: { cruise: 0.95, boost: 1.35, buoyancy: 0.11 },
+  paddling: { cruise: 0.88, boost: 1.5, buoyancy: 0.06 },
+  walking: { cruise: 0.42, boost: 1.2, buoyancy: -0.22 },
+  crawling: { cruise: 0.42, boost: 1.2, buoyancy: -0.22 },
+  drifting: { cruise: 0.35, boost: 1.4, buoyancy: 0.09 },
+  default: { cruise: 0.9, boost: 1.6, buoyancy: 0 },
+};
 
 export interface FoodTarget {
   nutrition: number;
@@ -58,6 +119,7 @@ export class Player {
   abilityTimer = 0;
   activeAbility = '';
   abilityDuration = 0;
+  private abilityDurationTotal = 0;
   private speed = 0;
   private bobPhase = 0;
   private lastEat = 0;
@@ -167,9 +229,9 @@ export class Player {
     if (def.movement === 'drifting') rhythm = 0.7 + Math.sin(this.bobPhase * 0.8) * 0.3;
     const targetSpeed = (def.speed * tune.movement.speedScale + tune.movement.baseSpeed) * style.cruise * rhythm * (0.14 + thrust * 0.86) * (boosting ? style.boost : 1) * (this.oxygen < this.maxOxygen * 0.25 ? 0.65 : 1);
     this.speed = damp(this.speed, Math.max(0, targetSpeed), def.stats.acceleration / tune.movement.accelerationScale, safeDt);
-    if (boosting) this.stamina = Math.max(0, this.stamina - safeDt * (13 - def.speed * 5));
-    else this.stamina = Math.min(this.maxStamina, this.stamina + safeDt * (def.movement === 'thunniform' && thrust > 0.3 ? 9 : 6.5));
-    if (thrust < 0.1 && this.speed < 0.8) this.stamina = Math.min(this.maxStamina, this.stamina + safeDt * tune.needs.restStamina);
+    if (boosting) this.stamina = Math.max(0, this.stamina - safeDt * ((tune.needs.boostStaminaDrain ?? 13) - def.speed * (tune.needs.boostStaminaSpeedRelief ?? 5)));
+    else this.stamina = Math.min(this.maxStamina, this.stamina + safeDt * (def.movement === 'thunniform' && thrust > 0.3 ? (tune.needs.staminaRecoveryThunniform ?? 9) : (tune.needs.staminaRecovery ?? 6.5)));
+    if (thrust < 0.1 && this.speed < 0.8) this.stamina = Math.min(this.maxStamina, this.stamina + safeDt * (tune.needs.restStamina ?? 5));
 
     const forward = new THREE.Vector3(Math.cos(this.yaw) * Math.cos(this.pitch), Math.sin(this.pitch), -Math.sin(this.yaw) * Math.cos(this.pitch));
     const current = world.currentAt(this.position.x, this.position.z, world.time);
@@ -200,7 +262,7 @@ export class Player {
     this.applyBiology(safeDt, world, thrust);
 
     this.lastEat += safeDt;
-    if (input.eat && this.lastEat > 0.35) {
+    if (input.eat && this.lastEat > (tune.abilities?.eatCooldown ?? 0.35)) {
       this.lastEat = 0;
       const food = eatSource.consumeNear(this.position, 3.2 + def.size * 0.9, def, this.speed);
       if (food) {
@@ -217,12 +279,16 @@ export class Player {
       }
     }
     if (input.ability && this.abilityTimer <= 0) {
-      this.abilityTimer = def.stats.abilityCooldown;
+      this.abilityTimer = def.stats.abilityCooldown * (tune.abilities?.cooldownScale ?? 1);
       this.activeAbility = def.ability;
-      this.abilityDuration = def.ability === 'camouflage' ? 7 : def.ability === 'shield' ? 6 : 3.2;
+      const durations = tune.abilities?.durations;
+      this.abilityDuration = def.ability === 'camouflage' ? (durations?.camouflage ?? 7)
+        : def.ability === 'shield' ? (durations?.shield ?? 6)
+          : (durations?.default ?? 3.2);
+      this.abilityDurationTotal = this.abilityDuration;
     }
     if (this.hunger <= 0 || this.oxygen <= 0) {
-      onDamage(safeDt * (this.oxygen <= 0 ? 9 : 3));
+      onDamage(safeDt * (this.oxygen <= 0 ? (tune.needs.suffocationDamage ?? 9) : (tune.needs.starvationDamage ?? 3)));
     }
     this.rig.setGlow(def.traits.includes('bioluminescent') ? world.night * 0.75 : (this.activeAbility === 'glow' ? 1 : 0));
     this.rig.setScale(this.baseScale * (1 + this.growthLevel * 0.05));
@@ -239,25 +305,21 @@ export class Player {
     this.shieldMesh.scale.setScalar(this.baseScale * (1 + this.growthLevel * 0.05) * 1.8);
     this.sonarMesh.visible = this.activeAbility === 'sonar';
     if (this.sonarMesh.visible) {
-      const progress = 1 - clamp01(this.abilityDuration / Math.max(0.1, def.stats.abilityCooldown));
+      const progress = 1 - clamp01(this.abilityDuration / Math.max(0.1, this.abilityDurationTotal || def.stats.abilityCooldown * (tune.abilities?.cooldownScale ?? 1)));
       this.sonarMesh.scale.setScalar(2 + progress * 16);
       (this.sonarMesh.material as THREE.MeshBasicMaterial).opacity = 0.45 * (1 - progress);
     }
   }
 
-  private styleModifiers(): { cruise: number; boost: number; buoyancy: number } {
-    switch (this.def.movement) {
-      case 'thunniform': return { cruise: 1.18, boost: 1.75, buoyancy: 0 };
-      case 'anguilliform': return { cruise: 0.82, boost: 1.5, buoyancy: -0.02 };
-      case 'pulsing': return { cruise: 0.55, boost: 2.1, buoyancy: 0.16 };
-      case 'jet': return { cruise: 0.7, boost: 2.3, buoyancy: 0.05 };
-      case 'gliding': return { cruise: 0.95, boost: 1.35, buoyancy: 0.11 };
-      case 'paddling': return { cruise: 0.88, boost: 1.5, buoyancy: this.isAirBreather ? 0.06 : 0 };
-      case 'walking':
-      case 'crawling': return { cruise: 0.42, boost: 1.2, buoyancy: -0.22 };
-      case 'drifting': return { cruise: 0.35, boost: 1.4, buoyancy: 0.09 };
-      default: return { cruise: 0.9, boost: 1.6, buoyancy: 0 };
-    }
+  private styleModifiers(): MovementStyleModifier {
+    const fallback = FALLBACK_STYLE_MODIFIERS[this.def.movement] ?? FALLBACK_STYLE_MODIFIERS.default;
+    const styled = tune.movement.styles?.[this.def.movement];
+    return {
+      cruise: styled?.cruise ?? fallback.cruise,
+      boost: styled?.boost ?? fallback.boost,
+      // Paddling buoyancy (0.06) only applies to air-breathers, as before.
+      buoyancy: this.def.movement === 'paddling' && !this.isAirBreather ? 0 : (styled?.buoyancy ?? fallback.buoyancy),
+    };
   }
 
   private applyBiology(dt: number, world: OceanWorld, thrust: number): void {
@@ -273,29 +335,37 @@ export class Player {
     tolerance = clamp(tolerance, 0.1, 1);
     this.stress = damp(this.stress, 1 - tolerance, 2, dt);
 
+    // Early game (before the first growth milestone) drains are gentler:
+    // growthLevel is the clean gate, and a missing key falls back to 1 (the
+    // old, ungated behaviour) so stale generated JSON stays playable.
+    const earlyHungerScale = this.growthLevel === 0 ? (tune.needs.earlyGrowthHungerScale ?? 1) : 1;
+    const earlyOxygenScale = this.growthLevel === 0 ? (tune.needs.earlyGrowthOxygenScale ?? 1) : 1;
+
     const bioDrain = oxygenDrainMultiplier(def, this.depth, this.speed);
     if (this.isAirBreather) {
       this.oxygen = surface
-        ? Math.min(this.maxOxygen, this.oxygen + dt * tune.needs.surfaceRefill)
-        : Math.max(0, this.oxygen - dt * (1.2 + this.speed * 0.035) * bioDrain);
+        ? Math.min(this.maxOxygen, this.oxygen + dt * (tune.needs.surfaceRefill ?? 46))
+        : Math.max(0, this.oxygen - dt * ((tune.needs.airBreatherDrain ?? 1.2) + this.speed * (tune.needs.airBreatherSpeedDrain ?? 0.035)) * bioDrain * earlyOxygenScale);
     } else {
-      const ram = def.movement === 'thunniform' ? (thrust > 0.35 ? 9 : -3) : 5.5;
-      this.oxygen = clamp(this.oxygen + dt * (ram * bioDrain - (1 - tolerance) * 7), 0, this.maxOxygen);
+      const ram = def.movement === 'thunniform' ? (thrust > 0.35 ? (tune.needs.ramOxygenMoving ?? 9) : (tune.needs.ramOxygenStill ?? -3)) : (tune.needs.ramOxygenPassive ?? 5.5);
+      const oxygenDelta = ram * bioDrain - (1 - tolerance) * (tune.needs.oxygenStressPenalty ?? 7);
+      // Only a net oxygen loss is softened early; ram gains are untouched.
+      this.oxygen = clamp(this.oxygen + dt * (oxygenDelta < 0 ? oxygenDelta * earlyOxygenScale : oxygenDelta), 0, this.maxOxygen);
     }
-    this.hunger = clamp(this.hunger - dt * (tune.needs.hungerDrain + this.speed * 0.006), 0, 100);
+    this.hunger = clamp(this.hunger - dt * ((tune.needs.hungerDrain ?? 0.2) + this.speed * (tune.needs.hungerSpeedDrain ?? 0.006)) * earlyHungerScale, 0, 100);
 
     if (passiveFeeding(def) || def.diet === 'filter' || def.diet === 'plankton') {
       if (thrust > 0.2 && this.speed > filterSpeedGate(def)) {
-        this.hunger = Math.min(100, this.hunger + dt * (tune.needs.passiveFood + filterFoodBonus(def) * 4));
+        this.hunger = Math.min(100, this.hunger + dt * ((tune.needs.passiveFood ?? 1.6) + filterFoodBonus(def) * (tune.needs.passiveFoodBonusScale ?? 4)));
       }
     }
     if (def.traits.includes('benthic') && nearFloor) {
-      this.stamina = Math.min(this.maxStamina, this.stamina + dt * 2);
-      this.hunger = Math.max(0, this.hunger - dt * 0.4);
+      this.stamina = Math.min(this.maxStamina, this.stamina + dt * (tune.needs.benthicStaminaRecovery ?? 2));
+      this.hunger = Math.max(0, this.hunger - dt * (tune.needs.benthicHungerDrain ?? 0.4));
     }
-    const healthy = this.hunger > 35 && this.oxygen > this.maxOxygen * 0.35 && this.stress < 0.4;
-    const regen = 1.4 * regenMultiplier(def);
-    this.health = clamp(this.health + dt * (healthy ? regen : -0.5 * (1 + this.stress)), 0, this.maxHealth);
+    const healthy = this.hunger > (tune.needs.healthyHunger ?? 35) && this.oxygen > this.maxOxygen * (tune.needs.healthyOxygenFraction ?? 0.35) && this.stress < (tune.needs.healthyStress ?? 0.4);
+    const regen = (tune.needs.healthyRegen ?? 1.4) * regenMultiplier(def);
+    this.health = clamp(this.health + dt * (healthy ? regen : -(tune.needs.unhealthyRegenDrain ?? 0.5) * (1 + this.stress)), 0, this.maxHealth);
   }
 
   damage(amount: number): void {
@@ -355,6 +425,7 @@ export class Player {
     this.stress = 0;
     this.abilityTimer = 0;
     this.abilityDuration = 0;
+    this.abilityDurationTotal = 0;
     this.activeAbility = '';
     this.pitch = 0;
     this.position.y = Math.max(this.worldRef.heightAt(this.position.x, this.position.z) + 4, -12);
@@ -381,7 +452,7 @@ export class Player {
       masteryRank: this.masteryRank,
       speed: this.speed,
       depth: this.depth,
-      abilityReady: 1 - clamp01(this.abilityTimer / Math.max(0.1, this.def.stats.abilityCooldown)),
+      abilityReady: 1 - clamp01(this.abilityTimer / Math.max(0.1, this.def.stats.abilityCooldown * (tune.abilities?.cooldownScale ?? 1))),
       stress: this.stress,
       breathing,
     };

@@ -6,16 +6,20 @@ const PORT = 4177;
 const URL = `http://127.0.0.1:${PORT}/`;
 const issues = [];
 const notes = [];
-const server = spawn(process.execPath, ['node_modules/vite/bin/vite.js', 'preview', '--host', '127.0.0.1', '--port', String(PORT)], {
+// --strictPort: fail loudly instead of silently serving on the next port while tests hit a stale server.
+const server = spawn(process.execPath, ['node_modules/vite/bin/vite.js', 'preview', '--host', '127.0.0.1', '--port', String(PORT), '--strictPort'], {
   cwd: process.cwd(), stdio: 'ignore',
 });
+let serverExited = false;
+server.on('exit', () => { serverExited = true; });
 
 async function waitForServer() {
   for (let i = 0; i < 60; i += 1) {
+    if (serverExited) throw new Error(`preview server exited early — port ${PORT} is likely held by a stale preview server; kill it and retry`);
     try { if ((await fetch(URL)).ok) return; } catch { void 0; }
     await sleep(200);
   }
-  throw new Error('preview server failed');
+  throw new Error(`preview server did not start on port ${PORT} within 12s`);
 }
 
 const targets = [

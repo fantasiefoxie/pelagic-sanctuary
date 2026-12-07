@@ -3,12 +3,20 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { chromium } from 'playwright';
 
 const URL = 'http://127.0.0.1:4173/';
-const server = spawn(process.execPath, ['node_modules/vite/bin/vite.js', 'preview', '--host', '127.0.0.1', '--port', '4173'], { stdio: 'ignore' });
+// --strictPort: fail loudly instead of silently serving on the next port while tests hit a stale server.
+const server = spawn(process.execPath, ['node_modules/vite/bin/vite.js', 'preview', '--host', '127.0.0.1', '--port', '4173', '--strictPort'], { stdio: 'ignore' });
+let serverExited = false;
+server.on('exit', () => { serverExited = true; });
+let browser;
+try {
+let serverStarted = false;
 for (let i = 0; i < 50; i += 1) {
-  try { if ((await fetch(URL)).ok) break; } catch { void 0; }
+  if (serverExited) throw new Error('preview server exited early — port 4173 is likely held by a stale preview server; kill it and retry');
+  try { if ((await fetch(URL)).ok) { serverStarted = true; break; } } catch { void 0; }
   await sleep(200);
 }
-const browser = await chromium.launch({ headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage', '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
+if (!serverStarted) throw new Error('preview server did not start on port 4173 within 10s');
+browser = await chromium.launch({ headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage', '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
 const page = await browser.newPage({ viewport: { width: 900, height: 600 } });
 await page.addInitScript(() => {
   document.addEventListener('webglcontextlost', (event) => {
@@ -54,5 +62,7 @@ const info = await page.evaluate(() => {
   };
 });
 console.log(JSON.stringify({ info, logs: logs.slice(0, 40) }, null, 2));
-await browser.close();
-server.kill('SIGTERM');
+} finally {
+  if (browser) await browser.close().catch(() => undefined);
+  server.kill('SIGTERM');
+}

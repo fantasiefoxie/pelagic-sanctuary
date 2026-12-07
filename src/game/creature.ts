@@ -38,9 +38,20 @@ const SHARED_GEOMETRIES = new Set<THREE.BufferGeometry>([UNIT_SPHERE, UNIT_CONE]
 const spriteMaterials = new Map<string, THREE.SpriteMaterial>();
 const spriteRigs = new Set<{ rig: CreatureRig; sprite: THREE.Sprite }>();
 let spriteMode = true;
+const warnedSpriteBodies = new Set<string>();
+
+function pixelSpriteUrl(body: string): string {
+  const url = pixelSprites[body as keyof typeof pixelSprites];
+  if (url) return url;
+  if (!warnedSpriteBodies.has(body)) {
+    warnedSpriteBodies.add(body);
+    console.warn(`[pelagic] no pixel sprite for body "${body}"; falling back to the "fish" sprite`);
+  }
+  return pixelSprites.fish;
+}
 
 function spriteAspect(body: string): number {
-  const url = pixelSprites[body as keyof typeof pixelSprites] ?? pixelSprites.fish;
+  const url = pixelSpriteUrl(body);
   const base64 = url.split(',')[1];
   if (!base64) return 1.4;
   const bytes = atob(base64);
@@ -52,7 +63,7 @@ function spriteAspect(body: string): number {
 function spriteMaterial(body: string): THREE.SpriteMaterial {
   const cached = spriteMaterials.get(body);
   if (cached) return cached;
-  const url = pixelSprites[body as keyof typeof pixelSprites] ?? pixelSprites.fish;
+  const url = pixelSpriteUrl(body);
   const texture = new THREE.TextureLoader().load(url, () => {
     const image = texture.image as { width?: number; height?: number } | undefined;
     if (image?.width && image.height) material.userData.aspect = image.width / image.height;
@@ -236,12 +247,19 @@ export function buildCreature(def: CreatureDef): CreatureRig {
   const spriteMat = spriteMaterial(def.body).clone();
   const sprite = new THREE.Sprite(spriteMat);
   const span = clamp(0.9 + def.size * 0.45, 1.1, 3.6);
+  // def.size spans 0.05..27 in the catalog, but callers clamp the root scale
+  // (player/ecosystem) and the procedural geometry is unit-sized, so locomotion
+  // tempo uses a clamped log factor instead of the raw size.
+  const freqScale = clamp(1.28 - Math.log10(1 + Math.max(0, def.size)) * 0.38, 0.72, 1.3);
   let spriteAlpha = 1;
   let spriteGlow = 0;
   let spriteAlert = 0;
   let spriteTransparent = false;
+  let cachedSpriteAspect = Number.NaN;
   const applySpriteScale = (): void => {
     const aspect = Number(spriteMat.userData.aspect) || 1.4;
+    if (aspect === cachedSpriteAspect) return;
+    cachedSpriteAspect = aspect;
     sprite.scale.set(span, span / aspect, 1);
   };
   const applySpriteState = (): void => {
@@ -270,8 +288,8 @@ export function buildCreature(def: CreatureDef): CreatureRig {
       glowLevel = glowBase + clamp01(level) * 1.6;
       spriteGlow = clamp01(level);
       applySpriteState();
-      for (const mesh of parts.glow) {
-        const material = mesh.material as THREE.MeshStandardMaterial;
+      for (let index = 0; index < parts.glow.length; index += 1) {
+        const material = parts.glow[index].material as THREE.MeshStandardMaterial;
         material.emissiveIntensity = glowLevel;
       }
       bodyMat.emissiveIntensity = (def.traits.includes('bioluminescent') ? 0.2 : 0) + glowLevel * 0.16;
@@ -281,8 +299,8 @@ export function buildCreature(def: CreatureDef): CreatureRig {
       const fade = 1 - clamp01(level) * 0.62;
       spriteAlpha = fade;
       applySpriteState();
-      for (const [index, material] of materials.entries()) {
-        const standard = material as THREE.MeshStandardMaterial;
+      for (let index = 0; index < materials.length; index += 1) {
+        const standard = materials[index] as THREE.MeshStandardMaterial;
         const opacity = (baseOpacity[index] ?? 1) * fade;
         const transparent = opacity < 0.99;
         standard.opacity = opacity;
@@ -304,45 +322,49 @@ export function buildCreature(def: CreatureDef): CreatureRig {
       root.scale.setScalar(baseScale);
     },
     update(time: number, dt: number, speed: number, turn: number): void {
-      const motion = clamp01(speed);
-      const t = time + parts.phase;
+      const motion = Number.isFinite(speed) ? clamp01(speed) : 0;
+      const bank = Number.isFinite(turn) ? clamp(turn, -1, 1) : 0;
+      const boost = clamp01((motion - 0.72) / 0.28);
+      const t = (Number.isFinite(time) ? time : 0) + parts.phase;
       const wag = def.body === 'whale' || def.body === 'dolphin' || def.body === 'seal' || def.body === 'penguin';
       const axis: 'x' | 'y' = wag ? 'x' : 'y';
-      const effort = 0.45 + motion * 0.75;
+      const effort = (0.45 + motion * 0.75) * freqScale;
       let pulseX = 1;
       let pulseY = 1;
       let pulseZ = 1;
 
       switch (def.movement) {
         case 'thunniform': {
-          if (parts.tail) parts.tail.rotation[axis] = Math.sin(t * 7.5 * effort) * (0.22 + motion * 0.24);
-          for (const [index, fin] of parts.fins.entries()) fin.rotation.z = Math.sin(t * 2.4 + index) * 0.06;
-          visual.rotation.z = Math.sin(t * 7.5 * effort - 0.7) * 0.035 * motion;
+          if (parts.tail) parts.tail.rotation[axis] = Math.sin(t * 7.5 * effort) * (0.22 + motion * 0.24 + boost * 0.16) + Math.sin(t * 15 * effort - 0.9) * 0.045 * boost;
+          for (let index = 0; index < parts.fins.length; index += 1) parts.fins[index].rotation.z = Math.sin(t * 2.4 + index) * 0.06;
+          visual.rotation.z = Math.sin(t * 7.5 * effort - 0.7) * (0.035 * motion + boost * 0.02);
           break;
         }
         case 'undulate': {
-          if (parts.tail) parts.tail.rotation[axis] = Math.sin(t * 6.4 * effort) * (0.3 + motion * 0.32);
-          for (const [index, segment] of parts.segments.entries()) {
-            segment.rotation[axis] = Math.sin(t * 6.4 * effort - index * 0.55) * (0.06 + motion * 0.1);
+          if (parts.tail) parts.tail.rotation[axis] = Math.sin(t * 6.4 * effort) * (0.3 + motion * 0.32 + boost * 0.12);
+          for (let index = 0; index < parts.segments.length; index += 1) {
+            parts.segments[index].rotation[axis] = Math.sin(t * 6.4 * effort - index * 0.55) * (0.06 + motion * 0.1 + boost * 0.04);
           }
           visual.rotation.y = Math.sin(t * 3.1) * 0.025 * (0.3 + motion);
           break;
         }
         case 'anguilliform': {
-          for (const [index, segment] of parts.segments.entries()) {
+          for (let index = 0; index < parts.segments.length; index += 1) {
+            const segment = parts.segments[index];
             const wave = Math.sin(t * 5.1 * effort - index * 0.78);
-            segment.rotation.y = wave * (0.14 + motion * 0.2);
+            segment.rotation.y = wave * (0.14 + motion * 0.2 + boost * 0.05);
             segment.position.z = wave * (0.03 + index * 0.006);
           }
-          if (parts.tail) parts.tail.rotation.y = Math.sin(t * 5.1 * effort - parts.segments.length * 0.78) * 0.34;
+          if (parts.tail) parts.tail.rotation.y = Math.sin(t * 5.1 * effort - parts.segments.length * 0.78) * (0.34 + motion * 0.12 + boost * 0.08);
           break;
         }
         case 'pulsing': {
-          const bell = 1 + Math.sin(t * 2.9 * effort) * (0.11 + motion * 0.09);
+          const bell = 1 + Math.sin(t * 2.9 * effort) * (0.11 + motion * 0.09 + boost * 0.05);
           pulseX = 1 / Math.sqrt(bell);
           pulseY = bell;
           pulseZ = 1 / Math.sqrt(bell);
-          for (const [index, tentacle] of parts.tentacles.entries()) {
+          for (let index = 0; index < parts.tentacles.length; index += 1) {
+            const tentacle = parts.tentacles[index];
             tentacle.rotation.x = Math.sin(t * 2.9 * effort - 0.6 + index * 0.12) * 0.2;
             tentacle.rotation.z = Math.cos(t * 2.0 + index * 0.4) * 0.14;
           }
@@ -351,62 +373,69 @@ export function buildCreature(def: CreatureDef): CreatureRig {
         case 'jet': {
           const pulse = 1 + Math.sin(t * 3.8 * effort) * 0.13;
           if (parts.tail) parts.tail.scale.set(pulse, 1 / Math.sqrt(pulse), 1 / Math.sqrt(pulse));
-          for (const [index, arm] of parts.arms.entries()) {
-            arm.rotation.y = Math.sin(t * 3.4 + index * 0.7) * (0.16 + motion * 0.2);
+          for (let index = 0; index < parts.arms.length; index += 1) {
+            const arm = parts.arms[index];
+            arm.rotation.y = Math.sin(t * 3.4 + index * 0.7) * (0.16 + motion * 0.2 + boost * 0.06);
             arm.rotation.z = Math.cos(t * 2.6 + index * 0.5) * 0.12;
           }
-          for (const [index, tentacle] of parts.tentacles.entries()) {
-            tentacle.rotation.y = Math.sin(t * 2.4 + index) * 0.24;
+          for (let index = 0; index < parts.tentacles.length; index += 1) {
+            parts.tentacles[index].rotation.y = Math.sin(t * 2.4 + index) * 0.24;
           }
           break;
         }
         case 'gliding': {
-          for (const [index, wing] of parts.wings.entries()) {
+          for (let index = 0; index < parts.wings.length; index += 1) {
+            const wing = parts.wings[index];
             const side = index === 0 ? 1 : -1;
-            wing.rotation.x = Math.sin(t * 1.9 * effort + index * Math.PI) * (0.2 + motion * 0.18) * side;
+            wing.rotation.x = Math.sin(t * 1.9 * effort + index * Math.PI) * (0.2 + motion * 0.18 + boost * 0.08) * side;
           }
           if (parts.tail) parts.tail.rotation.y = Math.sin(t * 1.3) * 0.14;
           visual.position.y = Math.sin(t * 1.9) * 0.09;
           break;
         }
         case 'paddling': {
-          if (parts.tail) parts.tail.rotation.x = Math.sin(t * 3.2 * effort) * (0.24 + motion * 0.18);
-          for (const [index, fin] of parts.fins.entries()) {
+          if (parts.tail) parts.tail.rotation.x = Math.sin(t * 3.2 * effort) * (0.24 + motion * 0.18 + boost * 0.1);
+          for (let index = 0; index < parts.fins.length; index += 1) {
+            const fin = parts.fins[index];
             if (def.body === 'turtle') {
-              fin.rotation.y = Math.sin(t * 3.0 * effort + index * 1.6) * (0.3 + motion * 0.36);
+              fin.rotation.y = Math.sin(t * 3.0 * effort + index * 1.6) * (0.3 + motion * 0.36 + boost * 0.08);
               fin.rotation.z = Math.cos(t * 3.0 * effort + index * 1.6) * 0.18;
             } else {
-              fin.rotation.x = Math.sin(t * 3.0 * effort + (index % 2) * Math.PI) * (0.16 + motion * 0.24);
+              fin.rotation.x = Math.sin(t * 3.0 * effort + (index % 2) * Math.PI) * (0.16 + motion * 0.24 + boost * 0.06);
             }
           }
           break;
         }
         case 'walking': {
-          for (const [index, leg] of parts.legs.entries()) {
-            leg.rotation.y = Math.sin(t * 6 * effort + index * 1.1) * (0.12 + motion * 0.34);
+          for (let index = 0; index < parts.legs.length; index += 1) {
+            parts.legs[index].rotation.y = Math.sin(t * 6 * effort + index * 1.1) * (0.12 + motion * 0.34 + boost * 0.08);
           }
           visual.position.y = Math.abs(Math.sin(t * 6 * effort)) * 0.06 * motion;
           break;
         }
         case 'crawling': {
-          for (const [index, segment] of parts.segments.entries()) {
-            segment.position.y = Math.sin(t * 2.6 + index * 0.6) * 0.045;
+          for (let index = 0; index < parts.segments.length; index += 1) {
+            parts.segments[index].position.y = Math.sin(t * 2.6 + index * 0.6) * 0.045;
           }
           visual.rotation.z = Math.sin(t * 1.4) * 0.04;
           break;
         }
         default: {
           visual.position.y = Math.sin(t * 1.3) * 0.12;
-          visual.rotation.z = Math.sin(t * 0.8) * 0.09 + turn * 0.12;
-          for (const [index, tentacle] of parts.tentacles.entries()) {
-            tentacle.rotation.z = Math.sin(t * 1.7 + index * 0.5) * 0.16;
+          visual.rotation.z = Math.sin(t * 0.8) * 0.09;
+          for (let index = 0; index < parts.tentacles.length; index += 1) {
+            parts.tentacles[index].rotation.z = Math.sin(t * 1.7 + index * 0.5) * 0.16;
           }
           break;
         }
       }
 
       visual.rotation.x += (alert * 0.08 - visual.rotation.x) * Math.min(1, (dt || 0.016) * 4);
-      visual.scale.set(pulseX, pulseY, pulseZ);
+      // Bank/yaw into turns for every movement (previously only the default case used turn).
+      visual.rotation.z += bank * 0.18;
+      visual.rotation.y += bank * 0.1;
+      // Boost surge along the body axis; identical to before below motion 0.72.
+      visual.scale.set(pulseX * (1 + boost * 0.05), pulseY * (1 - boost * 0.02), pulseZ * (1 - boost * 0.02));
       applySpriteScale();
     },
     setSpriteMode(enabled: boolean): void {

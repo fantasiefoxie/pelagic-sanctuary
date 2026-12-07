@@ -1,22 +1,32 @@
 import { spawn } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { chromium } from 'playwright';
 
 const PORT = 4176;
 const URL = `http://127.0.0.1:${PORT}/?debug=juice`;
+// Cross-platform scratch dir (the old hardcoded '/tmp/opencode' does not exist on Windows).
+const OUT_DIR = path.join(os.tmpdir(), 'pelagic-verification');
+mkdirSync(OUT_DIR, { recursive: true });
+const REPORT_PATH = path.join(OUT_DIR, 'juice-audit.json');
 const ALL = process.argv.includes('--all');
 
-const server = spawn(process.execPath, ['node_modules/vite/bin/vite.js', 'preview', '--host', '127.0.0.1', '--port', String(PORT)], {
+// --strictPort: fail loudly instead of silently serving on the next port while tests hit a stale server.
+const server = spawn(process.execPath, ['node_modules/vite/bin/vite.js', 'preview', '--host', '127.0.0.1', '--port', String(PORT), '--strictPort'], {
   cwd: process.cwd(), stdio: 'ignore',
 });
+let serverExited = false;
+server.on('exit', () => { serverExited = true; });
 
 async function waitForServer() {
   for (let i = 0; i < 60; i += 1) {
+    if (serverExited) throw new Error(`preview server exited early — port ${PORT} is likely held by a stale preview server; kill it and retry`);
     try { if ((await fetch(URL)).ok) return; } catch { void 0; }
     await sleep(200);
   }
-  throw new Error('preview server did not start');
+  throw new Error(`preview server did not start on port ${PORT} within 12s`);
 }
 
 let browser;
@@ -118,12 +128,12 @@ try {
     spriteIssues,
     failures,
   };
-  writeFileSync('/tmp/opencode/juice-audit.json', JSON.stringify(report, null, 2));
+  writeFileSync(REPORT_PATH, JSON.stringify(report, null, 2));
   console.log(JSON.stringify({
     mode: report.mode, creatures: report.creaturesChecked, checks,
     spriteIssues: spriteIssues.length, failures: failures.length,
     firstFailures: failures.slice(0, 8).map((f) => `${f.name}/${f.action}: ${f.issues.join(', ')}`),
-    report: '/tmp/opencode/juice-audit.json',
+    report: REPORT_PATH,
   }, null, 2));
   if (spriteIssues.length > 0 || failures.length > 0) process.exitCode = 1;
 } catch (error) {

@@ -44,13 +44,18 @@ export function auditSprites(defs: CreatureDef[]): SpriteIssue[] {
           if (meshCount < 3) {
             issues.push({ id: def.id, name: def.name, body: def.body, issue: `only ${meshCount} renderable parts` });
           }
-          break;
         }
       }
       rig.setGlow(1.5);
       rig.setTransparency(1);
       rig.setAlert(1);
       rig.update(2, 0.016, 1, 0);
+      rig.root.updateMatrixWorld(true);
+      if (!finiteVector(rig.root.position) || !finiteVector(rig.visual.scale)) {
+        issues.push({ id: def.id, name: def.name, body: def.body, issue: 'non-finite transform after glow/alert at speed=1' });
+      } else if (Math.max(rig.visual.scale.x, rig.visual.scale.y, rig.visual.scale.z) > 1.7) {
+        issues.push({ id: def.id, name: def.name, body: def.body, issue: `visual scale ${Math.max(rig.visual.scale.x, rig.visual.scale.y, rig.visual.scale.z).toFixed(2)} at speed=1 suggests double scaling` });
+      }
     } catch (error) {
       issues.push({ id: def.id, name: def.name, body: def.body, issue: `threw: ${String(error).slice(0, 80)}` });
     } finally {

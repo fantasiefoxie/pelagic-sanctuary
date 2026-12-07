@@ -35,20 +35,23 @@ export class Achievements {
   async load(): Promise<void> {
     let raw: string | null = null;
     const bridge = desktop();
-    if (bridge) raw = await bridge.getCloud(KEY).catch(() => null);
+    if (bridge) raw = await bridge.getCloud(KEY).catch((error) => {
+      console.warn('[pelagic-save] failed to load achievements from cloud', error);
+      return null;
+    });
     if (!raw) {
       try {
         raw = localStorage.getItem(KEY);
-      } catch {
-        void 0;
+      } catch (error) {
+        console.warn('[pelagic-save] failed to read achievements from localStorage', error);
       }
     }
     if (!raw) return;
     try {
       const ids = StringArraySchema.parse(JSON.parse(raw));
       for (const id of ids) if (ACHIEVEMENTS.some((achievement) => achievement.id === id)) this.unlocked.add(id);
-    } catch {
-      void 0;
+    } catch (error) {
+      console.warn('[pelagic-save] failed to parse stored achievements; ignoring them', error);
     }
   }
 
@@ -67,12 +70,15 @@ export class Achievements {
     const raw = JSON.stringify([...this.unlocked]);
     try {
       localStorage.setItem(KEY, raw);
-    } catch {
-      void 0;
+    } catch (error) {
+      console.warn('[pelagic-save] failed to persist achievements to localStorage', error);
     }
     const bridge = desktop();
     bridge?.setAchievement(id);
-    if (bridge) void bridge.setCloud(KEY, raw).catch(() => undefined);
+    if (bridge) void bridge.setCloud(KEY, raw).catch((error) => {
+      console.warn('[pelagic-save] failed to sync achievements to cloud', error);
+      return undefined;
+    });
     this.onChange?.(achievement);
     return true;
   }
