@@ -11,6 +11,10 @@ An open-ocean browser game: choose from 199 creatures, slip into the water, eat,
 - **Photo management:** kept moments in the field guide link to a downloadable PNG, and stored photos can be deleted from the album.
 - **Language groundwork (partial):** English/Español language selection in Settings, with `data-i18n` hooks on the main menu, pause, guide, atlas, onboarding, and settings strings (coverage is partial for now).
 - **PNG app icons:** `public/icons/icon-512.png` (512×512) and `public/icons/icon-192.png` (192×192) for the web app manifest / install icons.
+- **Animated ambient fish:** ambient fish swim through the scene to bring the water to life.
+- **Local co-op:** when enabled from the pause screen, a second player (P2) can join using the arrow keys or a second gamepad; P2 eats automatically on contact, and bonds with Enter.
+- **CrazyGames ads:** midgame and rewarded ads are shown only when the CrazyGames SDK is present, with audio muted during ads.
+- **Full static-UI localisation (EN/ES):** static UI strings are localised in English and Español; dynamic strings remain English.
 
 ## Quick start
 
@@ -80,6 +84,32 @@ CC0 assets require no attribution, though the index is kept for traceability.
   App ID before packaging a release build.
 - `npm run steam:dev` launches the Electron shell and needs a display;
   verify it manually in a desktop session rather than headlessly.
+
+## Native Android (Capacitor)
+
+The production web build can be packaged as a native Android app with [Capacitor](https://capacitorjs.com/); see `capacitor.config.json` at the repository root. The Electron shell in `steam/` already covers desktop.
+
+Prerequisites:
+
+- Node.js (and npm)
+- JDK 21
+- Android SDK
+
+Steps:
+
+```sh
+npm install
+npm i @capacitor/core @capacitor/android
+npm i -D @capacitor/cli
+npm run build
+npx cap add android   # once, to create the android/ project
+npx cap sync android
+cd android && ./gradlew assembleDebug
+```
+
+The debug APK is produced at `android/app/build/outputs/apk/debug/`. The Capacitor `webDir` is `dist` (the production web build output), and app icons live in `public/icons`.
+
+A debug APK is for development/testing and is not signed for release; configure signing via Android Studio / a keystore for store builds.
 
 ## Release checklist
 

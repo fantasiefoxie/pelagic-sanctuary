@@ -328,6 +328,7 @@
     position: absolute; left: 50%; bottom: 8%; transform: translateX(-50%);
     color: #f6f1e2; font-size: 11px; font-weight: 800; letter-spacing: 0.18em; text-transform: uppercase;
   }
+  .photo-grid{position:absolute;inset:0;opacity:0;transition:opacity .3s} #photoFrame.show .photo-grid{opacity:.45} .photo-grid i{position:absolute;background:rgba(246,241,226,.8)} .pg-v1{left:33.33%;top:0;bottom:0;width:1px} .pg-v2{left:66.66%;top:0;bottom:0;width:1px} .pg-h1{top:33.33%;left:0;right:0;height:1px} .pg-h2{top:66.66%;left:0;right:0;height:1px} .photo-grid i{font-style:normal}
   body.reduced-motion *, body.reduced-motion *::before, body.reduced-motion *::after { animation-duration: 0.001s !important; transition-duration: 0.001s !important; }
   .kbd { display: inline-block; padding: 2px 6px; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; font-size: 10px; background: rgba(255,255,255,0.5); }
 
@@ -430,15 +431,15 @@
   <button class="iconbtn hidden" id="guideBtn" title="Field guide" aria-label="Field guide">&#9788;</button>
   <button class="iconbtn hidden" id="pauseBtn" title="Pause" aria-label="Pause">&#10074;&#10074;</button>
   <div id="respawnFade"></div>
-  <div id="photoFrame"><span>moment kept</span></div>
+  <div id="photoFrame"><span>moment kept</span><div class="photo-grid" aria-hidden="true"><i class="pg-v1"></i><i class="pg-v2"></i><i class="pg-h1"></i><i class="pg-h2"></i></div></div>
   <div id="toast" role="status" aria-live="polite"></div>
   <div id="srStatus" class="sr-only" role="status" aria-live="polite"></div>
 
   <div class="overlay" id="boot"><div class="ring"></div><div>Waking the tide…</div></div>
 
-  <div class="overlay hidden" id="ctxLost" role="dialog" aria-modal="true" aria-label="Graphics context lost"><div class="sheet paper onboarding"><h2>The sea went quiet</h2><p class="lede">Your graphics context was lost, so the water cannot be drawn right now. Your progress is saved.</p><button class="primary" id="ctxReloadBtn" type="button">Reload the sanctuary</button></div></div>
+  <div class="overlay hidden" id="ctxLost" role="dialog" aria-modal="true" aria-label="Graphics context lost"><div class="sheet paper onboarding"><h2 data-i18n="ctx.title">The sea went quiet</h2><p class="lede" data-i18n="ctx.lede">Your graphics context was lost, so the water cannot be drawn right now. Your progress is saved.</p><button class="primary" id="ctxReloadBtn" type="button" data-i18n="ctx.reload">Reload the sanctuary</button></div></div>
 
-  <div class="overlay hidden" id="ending" role="dialog" aria-modal="true" aria-label="The sanctuary is charted"><div class="sheet paper onboarding"><h2>The sanctuary is charted</h2><p class="lede">Four waters visited, fifty neighbours met. The sea is yours to wander — thank you for being small in it.</p><p class="lede" id="endingStats"></p><button class="primary" id="endingClose" type="button">Keep swimming</button></div></div>
+  <div class="overlay hidden" id="ending" role="dialog" aria-modal="true" aria-label="The sanctuary is charted"><div class="sheet paper onboarding"><h2 data-i18n="ending.title">The sanctuary is charted</h2><p class="lede" data-i18n="ending.lede">Four waters visited, fifty neighbours met. The sea is yours to wander — thank you for being small in it.</p><p class="lede" id="endingStats"></p><button class="primary" id="endingClose" type="button" data-i18n="ending.close">Keep swimming</button></div></div>
 
   <div class="overlay hidden" id="onboarding" role="dialog" aria-modal="true" aria-label="Welcome to the tide">
     <div class="sheet paper onboarding">
@@ -517,27 +518,27 @@
   <div class="overlay hidden" id="guide" role="dialog" aria-modal="true" aria-label="Field guide">
     <div class="sheet paper">
       <h2 data-i18n="guide.title">Field guide</h2>
-      <p class="lede">Every creature you meet is kept here. The sea remembers.</p>
+      <p class="lede" data-i18n="guide.lede">Every creature you meet is kept here. The sea remembers.</p>
       <div class="journal" id="journalStats"></div>
       <div class="album" id="photoAlbum"></div>
       <h3 class="album-title" data-i18n="journal.achievements">Achievements</h3>
       <div class="achievement-grid" id="achievementGrid"></div>
       <h3 class="album-title" data-i18n="journal.kept">Kept moments</h3>
       <div id="guideList"></div>
-      <div class="row"><button class="ghost" id="guideClose">Back to the water</button></div>
+      <div class="row"><button class="ghost" id="guideClose" data-i18n="guide.back">Back to the water</button></div>
     </div>
   </div>
 
   <div class="overlay hidden" id="atlas" role="dialog" aria-modal="true" aria-label="World atlas">
     <div class="sheet paper onboarding">
       <h2 data-i18n="atlas.title">World atlas</h2>
-      <p class="lede">Every stretch of ocean you have visited is charted here. The sea keeps its own map.</p>
+      <p class="lede" data-i18n="atlas.lede">Every stretch of ocean you have visited is charted here. The sea keeps its own map.</p>
       <canvas id="atlasCanvas" width="520" height="420" style="width:100%;height:auto;border:2px solid var(--ink);border-radius:12px 3px 12px 3px;background:rgba(6,49,61,0.12)"></canvas>
       <div class="onb-grid" style="margin:12px 0">
-        <div><b>Reef</b><span>Warm, shallow, bright</span></div>
-        <div><b>Open blue</b><span>Blue water and wanderers</span></div>
-        <div><b>Deep</b><span>Trench and twilight</span></div>
-        <div><b>Polar</b><span>Ice and cold currents</span></div>
+        <div><b>Reef</b><span data-i18n="atlas.reef">Warm, shallow, bright</span></div>
+        <div><b>Open blue</b><span data-i18n="atlas.open">Blue water and wanderers</span></div>
+        <div><b>Deep</b><span data-i18n="atlas.deep">Trench and twilight</span></div>
+        <div><b>Polar</b><span data-i18n="atlas.polar">Ice and cold currents</span></div>
       </div>
       <div class="row" id="atlasTravel" style="margin-top:0">
 <button class="ghost" type="button" data-travel="reef">Swim to the reef</button>
@@ -546,7 +547,7 @@
 <button class="ghost" type="button" data-travel="polar">Swim to polar seas</button>
 <button class="ghost" type="button" data-travel="spawn">Return to the shallows</button>
 </div>
-      <button class="primary" id="atlasClose">Back to the water</button>
+      <button class="primary" id="atlasClose" data-i18n="atlas.back">Back to the water</button>
     </div>
   </div>
 
@@ -556,16 +557,18 @@
       <p class="lede" id="pauseTip">tip: take your time and listen to the gentle cues</p>
       <p class="lede" id="pauseCreature"></p>
       <div class="row">
-        <button class="primary" id="resumeBtn">Keep swimming</button>
-        <button class="ghost" id="guideOpen">Field guide</button>
-        <button class="ghost" id="atlasOpen">World atlas</button>
+        <button class="primary" id="resumeBtn" data-i18n="pause.resume">Keep swimming</button>
+        <button class="ghost" id="guideOpen" data-i18n="pause.guide">Field guide</button>
+        <button class="ghost" id="atlasOpen" data-i18n="pause.atlas">World atlas</button>
         <button class="ghost" id="qualityBtn">Quality: High</button>
         <button class="ghost" id="motionBtn">Motion: Full</button>
-        <button class="ghost" id="tideBtn">New tide</button>
+        <button class="ghost" id="tideBtn" data-i18n="pause.tide">New tide</button>
         <button class="ghost" id="msgBtn">Messages: Quiet</button>
         <button class="ghost" id="hudBtn">HUD: Minimal</button>
-        <button class="ghost" id="settingsBtn">Settings</button>
-        <button class="ghost" id="menuBtn">Change creature</button>
+        <button class="ghost" id="settingsBtn" data-i18n="pause.settings">Settings</button>
+        <button class="ghost" id="menuBtn" data-i18n="pause.creature">Change creature</button>
+        <button class="ghost" id="coopBtn" type="button" aria-pressed="false">Co-op: Off</button>
+        <button class="ghost" id="rewardBtn" type="button">Bonus · watch a short ad</button>
       </div>
       <div class="keyconfig" id="keyConfig"></div>
       <p class="lede" style="margin-top:20px"><span class="kbd">WASD</span> swim · <span class="kbd">Shift</span> burst · <span class="kbd">E</span> eat · <span class="kbd">Q</span> call · <span class="kbd">R</span> bond · <span class="kbd">T</span> calm · <span class="kbd">F</span> photo · <span class="kbd">M</span> guide · <span class="kbd">P</span> pause · wheel zooms · gamepad &amp; touch supported</p>
@@ -599,6 +602,7 @@
         <button class="ghost" id="settingsMotionBtn">Motion: Full</button>
         <button class="ghost" id="spriteModeBtn">Art: Sprites</button>
         <button class="ghost" id="settingsClose">Back</button>
+        <button class="ghost" id="resetSettingsBtn" type="button">Reset defaults</button>
         <button class="ghost" id="exportSaveBtn" type="button">Export save</button>
         <label class="ghost" for="importSaveInput">Import save<input id="importSaveInput" type="file" accept="application/json,.json" hidden /></label>
       </div>

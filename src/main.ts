@@ -6,7 +6,7 @@ import type { Catalog, CreatureDef, GameplayTuning, Scales, Zone } from './data/
 import { AudioEngine } from './core/audio';
 import { Achievements } from './core/achievements';
 import { desktop } from './core/desktop';
-import { crazyGameplayStart, crazyGameplayStop, crazyLikely, crazyMuted, initCrazyGames, onCrazyMute } from './core/crazygames';
+import { crazyGameplayStart, crazyGameplayStop, crazyLikely, crazyMuted, initCrazyGames, onCrazyMute, requestMidgameAd, requestRewardedAd } from './core/crazygames';
 import { readCloudSave, writeCloudSave } from './core/cloud';
 import { Input, type InputFrame } from './core/input';
 import { Disposables } from './core/lifecycle';
@@ -95,6 +95,9 @@ const srStatus = document.getElementById('srStatus') as HTMLElement;
 const ctxLost = document.getElementById('ctxLost') as HTMLElement;
 const ctxReloadBtn = document.getElementById('ctxReloadBtn') as HTMLButtonElement;
 const pauseCreature = document.getElementById('pauseCreature') as HTMLElement;
+const coopBtn = document.getElementById('coopBtn') as HTMLButtonElement;
+const rewardBtn = document.getElementById('rewardBtn') as HTMLButtonElement;
+const resetSettingsBtn = document.getElementById('resetSettingsBtn') as HTMLButtonElement;
 const endingOverlay = document.getElementById('ending') as HTMLElement;
 const endingStatsEl = document.getElementById('endingStats') as HTMLElement;
 const endingClose = document.getElementById('endingClose') as HTMLButtonElement;
@@ -266,6 +269,18 @@ const TUTORIAL_HINTS = [
   'Open the field guide with M or the book button',
 ];
 let tutorialBase = { x: 0, z: 0, boosts: 0, meals: 0, bios: 0, abilityPresses: 0 };
+let coopEnabled = false;
+try {
+  coopEnabled = localStorage.getItem('pelagic-coop') === '1';
+} catch {
+  void 0;
+}
+let p2Rig: ReturnType<typeof buildCreature> | null = null;
+const p2Position = new THREE.Vector3();
+const p2Vel = new THREE.Vector3();
+let p2Yaw = 0;
+let p2BondPrev = false;
+let adPrevMuted = false;
 const OFFSPRING_NAMES = ['Pebble', 'Bubbles', 'Kelpie', 'Marina', 'Coral', 'Sandy', 'Lagoon', 'Sunny', 'Drift', 'Wren'];
 let endingSeen = false;
 try {
@@ -526,7 +541,20 @@ const ui = new Interface(catalog, {
     resume();
   },
   onMenu() {
-    toMenu();
+    // Midgame ad break on the way back to menu (CrazyGames SDK only; the
+    // wrapper throttles to one per 3 minutes and no-ops without the SDK).
+    // Game is already paused here; audio mutes during the ad and restores.
+    const shown = requestMidgameAd({
+      started: () => {
+        adPrevMuted = audio.isMuted;
+        audio.setMuted(true);
+      },
+      finished: () => {
+        if (!adPrevMuted) audio.setMuted(false);
+        toMenu();
+      },
+    });
+    if (!shown) toMenu();
   },
   onToggleGuide() {
     if (state === 'playing') pause(true);
@@ -796,6 +824,68 @@ disposables.listen(setInvertY, 'change', (() => {
   input.invertY = setInvertY.checked;
   try { localStorage.setItem('pelagic-invertY', setInvertY.checked ? '1' : '0'); } catch { void 0; }
 }) as EventListener);
+function setCoopEnabled(enabled: boolean): void {
+  coopEnabled = enabled;
+  input.coopEnabled = enabled;
+  coopBtn.textContent = enabled ? 'Co-op: On' : 'Co-op: Off';
+  coopBtn.setAttribute('aria-pressed', String(enabled));
+  try { localStorage.setItem('pelagic-coop', enabled ? '1' : '0'); } catch { void 0; }
+  if (enabled) spawnP2(); // spawnP2 guards on player/world; safe from pause too
+  if (!enabled) despawnP2();
+}
+setCoopEnabled(coopEnabled);
+disposables.listen(coopBtn, 'click', (() => {
+  setCoopEnabled(!coopEnabled);
+  audio.ui();
+  showToast(coopEnabled ? 'Player 2 joined · arrows or second gamepad' : 'Player 2 left', true);
+}) as EventListener);
+disposables.listen(rewardBtn, 'click', (() => {
+  const shown = requestRewardedAd({
+    started: () => {
+      adPrevMuted = audio.isMuted;
+      audio.setMuted(true);
+    },
+    finished: () => {
+      if (!adPrevMuted) audio.setMuted(false);
+    },
+    error: () => {
+      showToast('No bonus ad available right now', true);
+    },
+    rewarded: () => {
+      awardXp('discover');
+      celebrate(30);
+      showToast('Bonus granted · +XP', true);
+    },
+  });
+  if (!shown) showToast('Bonus ads unavailable here', true);
+}) as EventListener);
+disposables.listen(resetSettingsBtn, 'click', (() => {
+  volMaster.value = '100';
+  volMusic.value = '100';
+  volSfx.value = '100';
+  persistVolumes();
+  setFov.value = '62';
+  camera.fov = 62;
+  camera.updateProjectionMatrix();
+  setSens.value = '100';
+  input.lookSensitivity = 1;
+  setInvertY.checked = false;
+  input.invertY = false;
+  try {
+    localStorage.setItem('pelagic-fov', '62');
+    localStorage.setItem('pelagic-sens', '100');
+    localStorage.setItem('pelagic-invertY', '0');
+  } catch {
+    void 0;
+  }
+  setQuality('high');
+  applyMessageMode('quiet');
+  applyHudMode('minimal');
+  if (audio.isMuted && !crazyMuted()) toggleMute();
+  if (reduceMotion !== motionQuery.matches) toggleMotion();
+  showToast('Settings reset to defaults', true);
+  audio.ui();
+}) as EventListener);
 disposables.listen(settingsBtn, 'click', (() => openSettings()) as EventListener);
 disposables.listen(settingsMenuBtn, 'click', (() => openSettings()) as EventListener);
 disposables.listen(settingsClose, 'click', (() => closeSettings()) as EventListener);
@@ -925,6 +1015,57 @@ function advanceTutorial(): void {
     showToast(TUTORIAL_HINTS[tutorialStep], true);
     tutorialTimer = 7;
   }
+}
+// --- Local co-op: player 2 (arrow keys or second gamepad) pilots a companion ---
+function spawnP2(): void {
+  if (p2Rig || !world || !player) return;
+  p2Rig = buildCreature(activeDef);
+  p2Rig.setScale(clamp(activeDef.size * 0.42 + 0.32, 0.35, 2.1));
+  p2Position.set(player.position.x + 4, player.position.y, player.position.z + 4);
+  p2Yaw = player.yaw;
+  p2Vel.set(0, 0, 0);
+  p2BondPrev = input.axis2().bond;
+  p2Rig.root.position.copy(p2Position);
+  world.scene.add(p2Rig.root);
+}
+function despawnP2(): void {
+  if (!p2Rig) return;
+  world?.scene.remove(p2Rig.root);
+  p2Rig.dispose();
+  p2Rig = null;
+}
+function updateP2(dt: number): void {
+  if (!coopEnabled || !p2Rig || !player || !world || !ecosystem) return;
+  const axis = input.axis2();
+  p2Yaw += axis.x * dt * 1.9;
+  const targetSpeed = axis.y * activeDef.speed * 7 * (axis.boost ? 2.2 : 1);
+  const blend = Math.min(1, dt * 3);
+  p2Vel.x += (Math.cos(p2Yaw) * targetSpeed - p2Vel.x) * blend;
+  p2Vel.z += (-Math.sin(p2Yaw) * targetSpeed - p2Vel.z) * blend;
+  p2Position.x += p2Vel.x * dt;
+  p2Position.z += p2Vel.z * dt;
+  // Drift toward P1's depth so the pair stays together vertically.
+  p2Position.y += (player.position.y - p2Position.y) * Math.min(1, dt * 0.5);
+  p2Position.y = clamp(p2Position.y, world.heightAt(p2Position.x, p2Position.z) + 1.5, -1.5);
+  p2Rig.root.position.copy(p2Position);
+  p2Rig.root.rotation.y = p2Yaw;
+  const horizSpeed = Math.hypot(p2Vel.x, p2Vel.z);
+  p2Rig.update(elapsed, dt, clamp01(horizSpeed / 9), axis.x * 0.4);
+  // P2 eats automatically on contact (no eat button; documented simplification).
+  const eaten = ecosystem.consumeNear(p2Position, 3.2 + activeDef.size * 0.9, activeDef, horizSpeed);
+  if (eaten) {
+    journal.meals += 1;
+    awardXp('eat');
+    showToast(`P2 · ${eaten.name} eaten`, true);
+  }
+  if (axis.bond && !p2BondPrev && canBond() && ecosystem.bondNear(p2Position, activeDef, 26)) {
+    journal.bonds += 1;
+    const offspringName = OFFSPRING_NAMES[(journal.bonds - 1) % OFFSPRING_NAMES.length];
+    saveOffspring({ name: offspringName, defId: activeDef.id, bornAt: Date.now(), bonds: journal.bonds });
+    showToast(`A young one joins you · ${offspringName}`, true);
+    celebrate(50);
+  }
+  p2BondPrev = axis.bond;
 }
 function teleportPlayer(x: number, y: number, z: number): boolean {
   if (!player || !Number.isFinite(x + y + z)) return false;
@@ -1155,6 +1296,7 @@ function startGame(def: CreatureDef, seedOverride?: number, progress?: { growth:
     const companionDef = catalog.creatures.find((creature) => creature.id === offspring.defId);
     if (companionDef) ecosystem.spawnCompanion(companionDef, player.position.clone().add(new THREE.Vector3(3, 0, 3)));
   }
+  if (coopEnabled) spawnP2();
   tutorialCaptureBaseline();
   if (!tutorialDone) tutorialTimer = 0.5;
   if ((quality !== 'low' && !softwareRenderer) || debugFlags.has('forcefx')) {
@@ -1226,6 +1368,7 @@ function clearWorld(): void {
     if (player) world.scene.remove(player.group);
     if (ecosystem) world.scene.remove(ecosystem.group);
   }
+  despawnP2();
   player?.dispose();
   ecosystem?.dispose();
   world?.dispose();
@@ -1315,6 +1458,7 @@ function resume(): void {
   crazyGameplayStart();
   state = 'playing';
   audio.setPaused(false);
+  p2BondPrev = input.axis2().bond;
   (document.activeElement as HTMLElement | null)?.blur?.();
 }
 
@@ -1538,6 +1682,7 @@ function updatePlaying(dt: number, frame: ReturnType<Input['poll']>): void {
     celebrate(45);
     audio.discover();
   }
+  updateP2(dt);
   checkDailyTasks();
   bondTimer = Math.max(0, bondTimer - dt);
   if (frame.bond && bondTimer <= 0) {
@@ -2242,6 +2387,9 @@ const auditApi: PelagicAuditApi = {
     paused: state === 'paused' || state === 'guide' ? 1 : 0,
     health: player?.health ?? 0,
     hunger: player?.hunger ?? 0,
+    coop: coopEnabled ? 1 : 0,
+    p2x: p2Rig ? p2Position.x : 0,
+    p2z: p2Rig ? p2Position.z : 0,
     tutorialStep,
     tutorialDone: tutorialDone ? 1 : 0,
   }),

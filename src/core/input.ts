@@ -30,6 +30,7 @@ const OPPOSITES: Record<string, string> = {
 export class Input {
   lookSensitivity = 1;
   invertY = false;
+  coopEnabled = false;
   private keys = new Set<string>();
   private held = { boost: false, eat: false, ability: false, ascend: false, descend: false, bond: false };
   private frame: InputFrame = {
@@ -258,8 +259,8 @@ export class Input {
   }
 
   poll(dt = 1 / 60): InputFrame {
-    let keyboardX = (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0) - (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0);
-    let keyboardY = (this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0) - (this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0);
+    let keyboardX = (this.keys.has('KeyD') || (!this.coopEnabled && this.keys.has('ArrowRight')) ? 1 : 0) - (this.keys.has('KeyA') || (!this.coopEnabled && this.keys.has('ArrowLeft')) ? 1 : 0);
+    let keyboardY = (this.keys.has('KeyW') || (!this.coopEnabled && this.keys.has('ArrowUp')) ? 1 : 0) - (this.keys.has('KeyS') || (!this.coopEnabled && this.keys.has('ArrowDown')) ? 1 : 0);
     keyboardX = clamp(keyboardX + this.touchMove.x, -1, 1);
     let verticalAxis = 0;
     if (this.depthMode) verticalAxis = this.touchMove.y;
@@ -282,8 +283,12 @@ export class Input {
     let descend = this.keys.has('ControlLeft') || this.keys.has('ControlRight') || this.keys.has('KeyC');
 
     const pads = navigator.getGamepads ? navigator.getGamepads() : [];
-    for (const pad of pads) {
+    for (let padIndex = 0; padIndex < pads.length; padIndex += 1) {
+      const pad = pads[padIndex];
       if (!pad) continue;
+      // Co-op: pad index 1 belongs to P2 (axis2); P1 keeps pad 0 only, so the
+      // second pad cannot steer/pause/eat for P1 as well.
+      if (this.coopEnabled && padIndex > 0) continue;
       keyboardX = clamp(keyboardX + this.deadzone(pad.axes[0] ?? 0), -1, 1);
       const padDepth = Boolean(pad.buttons[6]?.pressed);
       if (padDepth) verticalAxis = clamp(verticalAxis - this.deadzone(pad.axes[1] ?? 0), -1, 1);
@@ -346,6 +351,27 @@ export class Input {
     this.edges.boost = false;
     this.edges.bond = false;
     return this.frame;
+  }
+
+  /**
+   * Local co-op P2 (arrows or second gamepad); boost = ShiftRight or pad
+   * button 0; bond = Enter or pad button 2.
+   */
+  axis2(): { x: number; y: number; boost: boolean; bond: boolean } {
+    const keyboardX = (this.keys.has('ArrowRight') ? 1 : 0) - (this.keys.has('ArrowLeft') ? 1 : 0);
+    const keyboardY = (this.keys.has('ArrowUp') ? 1 : 0) - (this.keys.has('ArrowDown') ? 1 : 0);
+    const pad = navigator.getGamepads ? navigator.getGamepads()[1] : null;
+    const padX = pad ? this.deadzone(pad.axes[0] ?? 0) : 0;
+    const padY = pad ? -this.deadzone(pad.axes[1] ?? 0) : 0;
+    return {
+      x: keyboardX !== 0 ? keyboardX : padX,
+      y: keyboardY !== 0 ? keyboardY : padY,
+      boost: this.keys.has('ShiftRight') || Boolean(pad?.buttons[0]?.pressed),
+      bond:
+        this.keys.has('Enter') ||
+        this.keys.has('NumpadEnter') ||
+        Boolean(pad?.buttons[2]?.pressed),
+    };
   }
 
   dispose(): void {

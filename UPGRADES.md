@@ -14,6 +14,14 @@ groundwork — implemented and probe-verified (see SWARM.md). Still deferred by 
 multiplayer/co-op, ad breaks, native wrappers, full localisation, landmark journal,
 real GLB animation clips (sway is procedural), gamepad remapping.
 
+Deferred-items sprint (same day, after 242e14c): real animated GLB fish (Quaternius Swim
+clips via AnimationMixer), local co-op player 2 (arrows/second gamepad), CrazyGames
+midgame/rewarded ads (official SDK API, mute-during-ad, throttled), full static-UI
+localisation EN/ES (43 keys; canvas/dynamic strings remain English), Capacitor Android
+wrapper (debug APK built successfully; release signing is a store step). Still open:
+online multiplayer (needs backend), landmark journal, gamepad remapping, native iOS
+wrapper (needs macOS/Xcode), photo thirds overlay shipped in CSS only.
+
 ## Gameplay (1–18)
 1. Seed initial nearby creature population (12 at 16–65 m) — DONE pre-sprint (QA round).
 2. Guarantee edible food near spawn (activate starter foods within 25 m on first update) [S] — NOW

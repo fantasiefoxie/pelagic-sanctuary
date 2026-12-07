@@ -196,3 +196,16 @@ Chosen from the API listing under `objects/` (nature-kit rocks/stone/plants only
 | `public/assets/props/kenney/nature-kit__rock_largeA.glb` | `objects/nature-kit__rock_largeA/nature-kit__rock_largeA.glb` | 4032 | cc0-1.0 | none (CC0) | Kenney nature-kit prop |
 | `public/assets/props/kenney/nature-kit__plant_bush.glb` | `objects/nature-kit__plant_bush/nature-kit__plant_bush.glb` | 2480 | cc0-1.0 | none (CC0) | Kenney nature-kit prop |
 | `public/assets/props/kenney/nature-kit__plant_bushLarge.glb` | `objects/nature-kit__plant_bushLarge/nature-kit__plant_bushLarge.glb` | 2928 | cc0-1.0 | none (CC0) | Kenney nature-kit prop |
+
+## codepawl/quaternius-glb (animated fish, added 2026-12-08)
+
+Repo: https://huggingface.co/datasets/codepawl/quaternius-glb
+
+Animated Quaternius fish (animatedfish__* packs) with a `Swim` animation clip each; used for the animated ambient fish in `src/game/world.ts` (AnimationMixer). Verified by header inspection: `EXT_meshopt_compression` + `KHR_mesh_quantization` (same loader path as world-fish-glb), one `Swim` animation per file. Local filenames keep the original HF base name.
+
+| Local path | Original HF path | Size (bytes) | Licence | Attribution required | Notes |
+|---|---|---:|---|---|---|
+| `public/assets/fish-glb-anim/animatedfish__Shark.glb` | `objects/animatedfish__Shark/animatedfish__Shark.glb` | 25768 | cc0-1.0 | none (CC0) | Animated shark, `Swim` clip |
+| `public/assets/fish-glb-anim/animatedfish__Manta-ray.glb` | `objects/animatedfish__Manta-ray/animatedfish__Manta-ray.glb` | 35432 | cc0-1.0 | none (CC0) | Animated manta ray, `Swim` clip |
+| `public/assets/fish-glb-anim/animatedfish__Dolphin.glb` | `objects/animatedfish__Dolphin/animatedfish__Dolphin.glb` | 27016 | cc0-1.0 | none (CC0) | Animated dolphin, `Swim` clip |
+| `public/assets/fish-glb-anim/animatedfish__Fish1.glb` | `objects/animatedfish__Fish1/animatedfish__Fish1.glb` | 25616 | cc0-1.0 | none (CC0) | Animated fish, `Swim` clip |

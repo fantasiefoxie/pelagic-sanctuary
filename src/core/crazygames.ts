@@ -10,6 +10,16 @@ interface CrazyGamesSDK {
   user: {
     systemInfo?: { applicationType?: string; locale?: string; device?: { type?: string } };
   };
+  ad: {
+    requestAd(
+      type: 'midgame' | 'rewarded',
+      callbacks: {
+        adStarted?: () => void;
+        adFinished?: () => void;
+        adError?: (error: unknown) => void;
+      },
+    ): void;
+  };
 }
 
 interface CrazyGamesWindow extends Window {
@@ -88,4 +98,68 @@ export function crazyGameplayStop(): void {
 export function crazySystemInfo(): CrazyGamesSDK['user']['systemInfo'] | null {
   const sdk = (window as CrazyGamesWindow).CrazyGames?.SDK;
   return ready && sdk ? sdk.user.systemInfo ?? null : null;
+}
+
+export interface AdHandlers {
+  started?: () => void;
+  finished?: () => void;
+  error?: (error: unknown) => void;
+  rewarded?: () => void;
+}
+
+let lastMidgameAt = 0;
+
+function safeAdHandler(handler: (() => void) | undefined): void {
+  try {
+    handler?.();
+  } catch (error) {
+    console.warn('[pelagic-crazygames] ad handler failed', error);
+  }
+}
+
+function requestAd(
+  type: 'midgame' | 'rewarded',
+  handlers: AdHandlers,
+  onAccepted: () => void,
+): boolean {
+  const ad = (window as CrazyGamesWindow).CrazyGames?.SDK?.ad;
+  if (typeof ad?.requestAd !== 'function') return false;
+  let started = false;
+  let settled = false;
+  try {
+    ad.requestAd(type, {
+      adStarted: () => {
+        started = true;
+        safeAdHandler(handlers.started);
+      },
+      adFinished: () => {
+        if (settled) return;
+        settled = true;
+        safeAdHandler(handlers.finished);
+        if (type === 'rewarded' && started) safeAdHandler(handlers.rewarded);
+      },
+      adError: (error: unknown) => {
+        if (settled) return;
+        settled = true;
+        safeAdHandler(() => handlers.error?.(error));
+        safeAdHandler(handlers.finished);
+      },
+    });
+  } catch {
+    return false;
+  }
+  onAccepted();
+  return true;
+}
+
+export function requestMidgameAd(handlers: AdHandlers = {}): boolean {
+  const now = Date.now();
+  if (now - lastMidgameAt < 180_000) return false;
+  return requestAd('midgame', handlers, () => {
+    lastMidgameAt = now;
+  });
+}
+
+export function requestRewardedAd(handlers: AdHandlers = {}): boolean {
+  return requestAd('rewarded', handlers, () => {});
 }

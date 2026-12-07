@@ -1,0 +1,7 @@
+{
+  "appId": "com.pelagicsanctuary.game",
+  "appName": "Pelagic Sanctuary",
+  "webDir": "dist",
+  "backgroundColor": "#04222e",
+  "android": { "allowMixedContent": false }
+}

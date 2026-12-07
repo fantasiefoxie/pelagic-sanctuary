@@ -22,6 +22,8 @@
     "steam:package": "npm run build && node tools/package-steam.mjs"
   },
   "dependencies": {
+    "@capacitor/android": "^9.1.1",
+    "@capacitor/core": "^9.1.1",
     "@liminal-hq/undertone": "^0.3.0",
     "@rexa-developer/tiks": "^0.3.0",
     "@three.ez/instanced-mesh": "^0.3.16",
@@ -47,6 +49,7 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@capacitor/cli": "^9.1.1",
     "@electron/packager": "^20.3.1",
     "@ne9roni/piskel-cli": "^1.1.1",
     "@types/three": "^0.187.0",

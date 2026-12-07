@@ -3,6 +3,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { EXRLoader } from 'three/examples/jsm/loaders/EXRLoader.js';
 import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
+import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { createNoise2D } from 'simplex-noise';
 import { InstancedMesh2 } from '@three.ez/instanced-mesh';
 import { acceleratedRaycast, computeBoundsTree, disposeBoundsTree } from 'three-mesh-bvh';
@@ -58,6 +59,15 @@ interface FloraSpawns {
  * constant to -1 if a screenshot check shows the fish swimming backwards.
  */
 export const FISH_FORWARD_X_SIGN = 1;
+
+/**
+ * Forward direction of the animated ambient fish GLBs along their local
+ * Z axis. The models' longest axis is Z and the head is assumed to be at
+ * +Z: the model forward vector is ANIM_FORWARD_SIGN * (+Z). Flip this
+ * single constant to -1 if a screenshot check shows the fish swimming
+ * tail-first.
+ */
+const ANIM_FORWARD_SIGN = 1;
 
 const FISH_ACTIVATION_RADIUS = 220;
 const FISH_ACTIVATION_RADIUS_SQ = FISH_ACTIVATION_RADIUS * FISH_ACTIVATION_RADIUS;
@@ -146,6 +156,47 @@ interface AmbientFish {
   loaded: boolean;
 }
 
+interface AnimFishSpec {
+  /** File base name under assets/fish-glb-anim/ (without `.glb`). */
+  file: string;
+  /** Snapshot slug (keeps animated fish distinguishable from static fish). */
+  slug: string;
+  /** Normalised body length in metres (pre-clamped to the 0.8-7 m band). */
+  length: number;
+}
+
+// CC0 animated Quaternius GLBs (public/assets/fish-glb-anim/), each with a
+// single `Swim` clip. Lengths follow the static-spec style (0.8-7 m).
+const ANIM_FISH_SPECS: readonly AnimFishSpec[] = [
+  { file: 'animatedfish__Shark', slug: 'anim:shark', length: 5 },
+  { file: 'animatedfish__Manta-ray', slug: 'anim:manta-ray', length: 7 },
+  { file: 'animatedfish__Dolphin', slug: 'anim:dolphin', length: 2.6 },
+  { file: 'animatedfish__Fish1', slug: 'anim:fish1', length: 0.9 },
+];
+
+interface AnimFish {
+  slug: string;
+  /** Normalised body length in metres. */
+  length: number;
+  /** Outer transform group (yaw/bob applied here), child of fishGroup. */
+  group: THREE.Group;
+  /** Centre of the circular swim path. */
+  centre: THREE.Vector3;
+  /** Centre depth (world y) before bob. */
+  baseY: number;
+  /** Swim circle radius in metres. */
+  radius: number;
+  /** Current angle on the swim circle. */
+  angle: number;
+  /** Signed angular speed in rad/s (sign = orbit direction). */
+  signedAngularSpeed: number;
+  bobPhase: number;
+  bobFrequency: number;
+  loaded: boolean;
+  /** Plays the GLB `Swim` clip; null when the GLB has no animation clips. */
+  mixer: THREE.AnimationMixer | null;
+}
+
 export class OceanWorld {
   readonly scene = new THREE.Scene();
   readonly sun: THREE.DirectionalLight;
@@ -194,6 +245,8 @@ export class OceanWorld {
   private propPrototypes: THREE.Object3D[] = [];
   private fishPrototypes: THREE.Object3D[] = [];
   private fishes: AmbientFish[] = [];
+  private animFishPrototypes: THREE.Object3D[] = [];
+  private animFishes: AnimFish[] = [];
   private fishAnchor = new THREE.Vector3(0, 0, 0);
   private propSway: Array<{ holder: THREE.Group; phase: number }> = [];
   private kelpGeometry: THREE.BufferGeometry;
@@ -275,9 +328,11 @@ export class OceanWorld {
     // so async load completion order can never change the layout.
     this.buildPropPlans();
     this.buildFishPlans();
+    this.buildAnimFishPlans();
     void this.loadEnvironment(renderer);
     void this.loadKenneyProps();
     void this.loadAmbientFish();
+    void this.loadAmbientAnimFish();
   }
 
   get time(): number {
@@ -1072,6 +1127,70 @@ export class OceanWorld {
     }
   }
 
+  private buildAnimFishPlans(): void {
+    // Forked stream adjacent to the static-fish fork (0x51ed270b): the two
+    // plan sets never interfere with each other's layouts.
+    const rng = this.rng.fork(0x51ed270c);
+    for (const spec of ANIM_FISH_SPECS) {
+      const length = spec.length;
+      // Angular speed ~1.5/length rad/s (bigger fish orbit slower), capped
+      // like buildFishPlans so small species do not spin implausibly fast.
+      const angularSpeed = clamp(1.5 / length, 0.08, 0.45);
+      for (let i = 0; i < 2; i += 1) {
+        const centreAngle = rng.range(0, Math.PI * 2);
+        // Bias centres toward the spawn/early-wander area like the static
+        // recentring fix (median ~25 m), so animated fish start in view.
+        const centreRadius = Math.pow(rng.next(), 1.6) * 70;
+        const cx = Math.cos(centreAngle) * centreRadius;
+        const cz = Math.sin(centreAngle) * centreRadius;
+        // Same water-column band recipe as buildFishPlans: 3 m off
+        // seabed/surface plus 0.6 m bob margin, pow-biased near-surface.
+        const seabed = this.heightAt(cx, cz);
+        const lo = seabed + 3.6;
+        const hi = -3.6;
+        const baseY = hi > lo ? hi - (hi - lo) * Math.pow(rng.next(), 1.4) : (lo + hi) / 2;
+        const signedAngularSpeed = angularSpeed * rng.sign();
+        const group = new THREE.Group();
+        group.rotation.order = 'YXZ';
+        const fish: AnimFish = {
+          slug: spec.slug,
+          length,
+          group,
+          centre: new THREE.Vector3(cx, baseY, cz),
+          baseY,
+          radius: rng.range(6, 14),
+          angle: rng.range(0, Math.PI * 2),
+          signedAngularSpeed,
+          bobPhase: rng.range(0, Math.PI * 2),
+          bobFrequency: rng.range(0.25, 0.5),
+          loaded: false,
+          mixer: null,
+        };
+        this.animFishes.push(fish);
+        this.fishGroup.add(group);
+        this.placeAnimFish(fish);
+      }
+    }
+  }
+
+  private placeAnimFish(fish: AnimFish): void {
+    const x = fish.centre.x + Math.cos(fish.angle) * fish.radius;
+    const z = fish.centre.z + Math.sin(fish.angle) * fish.radius;
+    const y = fish.baseY + Math.sin(this.clock * fish.bobFrequency + fish.bobPhase) * 0.6;
+    // Tangent velocity of the circular swim (sign included in angular speed).
+    const vx = -Math.sin(fish.angle) * fish.signedAngularSpeed;
+    const vz = Math.cos(fish.angle) * fish.signedAngularSpeed;
+    const speed = Math.hypot(vx, vz) || 1;
+    const dirX = vx / speed;
+    const dirZ = vz / speed;
+    fish.group.position.set(x, y, z);
+    // Yaw only (the Swim clip provides the body motion; no sway/bank here).
+    // rotation.y maps local +Z to (sin, 0, cos), so atan2(dirX, dirZ) aims
+    // the model's +Z forward along the tangent -- unlike the static fish,
+    // whose forward is +X. ANIM_FORWARD_SIGN flips the heading 180 degrees.
+    fish.group.rotation.y = Math.atan2(dirX * ANIM_FORWARD_SIGN, dirZ * ANIM_FORWARD_SIGN);
+  }
+
   private placeFish(fish: AmbientFish): void {
     const x = fish.centre.x + Math.cos(fish.angle) * fish.radius;
     const z = fish.centre.z + Math.sin(fish.angle) * fish.radius;
@@ -1106,7 +1225,7 @@ export class OceanWorld {
     /** Unit tangent direction of travel on the swim circle (model-independent). */
     velocity: [number, number];
   }> {
-    return this.fishes.map((fish) => {
+    const staticEntries = this.fishes.map((fish) => {
       const vx = -Math.sin(fish.angle) * fish.signedAngularSpeed;
       const vz = Math.cos(fish.angle) * fish.signedAngularSpeed;
       const sp = Math.hypot(vx, vz) || 1;
@@ -1114,12 +1233,27 @@ export class OceanWorld {
         slug: fish.slug,
         loaded: fish.loaded,
         length: fish.length,
-        centre: [fish.centre.x, fish.centre.y, fish.centre.z],
-        position: [fish.group.position.x, fish.group.position.y, fish.group.position.z],
+        centre: [fish.centre.x, fish.centre.y, fish.centre.z] as [number, number, number],
+        position: [fish.group.position.x, fish.group.position.y, fish.group.position.z] as [number, number, number],
         radius: fish.radius,
-        velocity: [vx / sp, vz / sp],
+        velocity: [vx / sp, vz / sp] as [number, number],
       };
     });
+    const animEntries = this.animFishes.map((fish) => {
+      const vx = -Math.sin(fish.angle) * fish.signedAngularSpeed;
+      const vz = Math.cos(fish.angle) * fish.signedAngularSpeed;
+      const sp = Math.hypot(vx, vz) || 1;
+      return {
+        slug: fish.slug,
+        loaded: fish.loaded,
+        length: fish.length,
+        centre: [fish.centre.x, fish.centre.y, fish.centre.z] as [number, number, number],
+        position: [fish.group.position.x, fish.group.position.y, fish.group.position.z] as [number, number, number],
+        radius: fish.radius,
+        velocity: [vx / sp, vz / sp] as [number, number],
+      };
+    });
+    return [...staticEntries, ...animEntries];
   }
 
   private updateAmbientFish(motionDt: number, playerPosition: THREE.Vector3): void {
@@ -1133,7 +1267,10 @@ export class OceanWorld {
     const anchorDx = playerPosition.x - this.fishAnchor.x;
     const anchorDz = playerPosition.z - this.fishAnchor.z;
     if (anchorDx * anchorDx + anchorDz * anchorDz > 160 * 160) {
-      for (const fish of this.fishes) {
+      // Shared per-fish shift: both arrays have the same centre/baseY shape.
+      // Static fish shift first, so their this.rng draws (and therefore the
+      // static layout behaviour) are unchanged; animated fish draw after.
+      const shiftFish = (fish: { centre: THREE.Vector3; baseY: number }): void => {
         fish.centre.x += anchorDx;
         fish.centre.z += anchorDz;
         const seabed = this.heightAt(fish.centre.x, fish.centre.z);
@@ -1141,10 +1278,15 @@ export class OceanWorld {
         const hi = -3.6;
         fish.baseY = hi > lo ? hi - (hi - lo) * Math.pow(this.rng.next(), 1.4) : (lo + hi) / 2;
         fish.centre.y = fish.baseY;
-      }
+      };
+      for (const fish of this.fishes) shiftFish(fish);
+      for (const fish of this.animFishes) shiftFish(fish);
       this.fishAnchor.set(playerPosition.x, 0, playerPosition.z);
       for (const fish of this.fishes) {
         if (fish.loaded) this.placeFish(fish);
+      }
+      for (const fish of this.animFishes) {
+        if (fish.loaded) this.placeAnimFish(fish);
       }
     }
     for (const fish of this.fishes) {
@@ -1157,6 +1299,20 @@ export class OceanWorld {
       // this.clock) the bob, so positions stay put under reduced motion.
       fish.angle += fish.signedAngularSpeed * motionDt;
       this.placeFish(fish);
+    }
+    for (const fish of this.animFishes) {
+      if (!fish.loaded) continue;
+      const dx = fish.centre.x - playerPosition.x;
+      const dy = fish.centre.y - playerPosition.y;
+      const dz = fish.centre.z - playerPosition.z;
+      if (dx * dx + dy * dy + dz * dz > FISH_ACTIVATION_RADIUS_SQ) continue;
+      // Outside the activation radius the fish (and its mixer/clip) stay
+      // frozen; placeAnimFish still ran on load/recentre so the last
+      // position is valid. motionDt is 0 at motionScale 0, freezing both
+      // the orbit angle and the swim clip.
+      fish.angle += fish.signedAngularSpeed * motionDt;
+      this.placeAnimFish(fish);
+      fish.mixer?.update(motionDt);
     }
   }
 
@@ -1281,6 +1437,59 @@ export class OceanWorld {
     }
   }
 
+  private async loadAmbientAnimFish(): Promise<void> {
+    await Promise.all(
+      ANIM_FISH_SPECS.map(async (spec) => {
+        let gltf: GLTF;
+        try {
+          gltf = await this.loadGltfWithFallback([
+            `${import.meta.env.BASE_URL}assets/fish-glb-anim/${spec.file}.glb`,
+          ]);
+        } catch {
+          if (!this.glbDisposed) console.warn(`[pelagic-world] animated fish unavailable: ${spec.slug}`);
+          return;
+        }
+        if (this.glbDisposed) {
+          this.disposeObjectResources(gltf.scene);
+          return;
+        }
+        this.animFishPrototypes.push(gltf.scene);
+        this.placeAnimFishClones(spec, gltf);
+      }),
+    );
+  }
+
+  private placeAnimFishClones(spec: AnimFishSpec, gltf: GLTF): void {
+    const prototype = gltf.scene;
+    const box = new THREE.Box3().setFromObject(prototype, true);
+    const size = box.getSize(new THREE.Vector3());
+    const center = box.getCenter(new THREE.Vector3());
+    const longest = Math.max(size.x, size.y, size.z);
+    if (!Number.isFinite(longest) || longest <= 0) return;
+    const scale = spec.length / longest;
+    for (const fish of this.animFishes) {
+      if (fish.slug !== spec.slug || fish.loaded) continue;
+      // SkinnedMesh clones must rebind to the cloned bones.
+      const clonedRoot = cloneSkinned(prototype);
+      // Wrap so the Box3 centre sits at the outer group's origin: yaw/bob
+      // then pivot about the body centre. The wrapper carries the scale.
+      clonedRoot.position.set(-center.x, -center.y, -center.z);
+      const scaled = new THREE.Group();
+      scaled.scale.setScalar(scale);
+      scaled.add(clonedRoot);
+      fish.group.add(scaled);
+      // If the GLB carries no clip the static clone still displays and the
+      // mixer stays null.
+      const clip = gltf.animations.find((animation) => animation.name === 'Swim') ?? gltf.animations[0];
+      if (clip) {
+        fish.mixer = new THREE.AnimationMixer(clonedRoot);
+        fish.mixer.clipAction(clip).play();
+      }
+      fish.loaded = true;
+      this.placeAnimFish(fish);
+    }
+  }
+
   private collectDisposableResources(
     root: THREE.Object3D,
     geometries: Set<THREE.BufferGeometry>,
@@ -1346,6 +1555,12 @@ export class OceanWorld {
     // their resources immediately and are never added to the scene.
     this.glbDisposed = true;
     this.scene.remove(this.propsGroup, this.fishGroup);
+    // Stop every animated-fish mixer before resource collection, including
+    // clones whose group is no longer under fishGroup.
+    for (const fish of this.animFishes) {
+      fish.mixer?.stopAllAction();
+      fish.mixer = null;
+    }
     {
       const geometries = new Set<THREE.BufferGeometry>();
       const materials = new Set<THREE.Material>();
@@ -1359,14 +1574,19 @@ export class OceanWorld {
       for (const prototype of this.fishPrototypes) {
         this.collectDisposableResources(prototype, geometries, materials);
       }
+      for (const prototype of this.animFishPrototypes) {
+        this.collectDisposableResources(prototype, geometries, materials);
+      }
       for (const geometry of geometries) geometry.dispose();
       for (const material of materials) material.dispose();
     }
     this.propPrototypes.length = 0;
     this.fishPrototypes.length = 0;
+    this.animFishPrototypes.length = 0;
     this.propPlans.length = 0;
     this.propSway.length = 0;
     this.fishes.length = 0;
+    this.animFishes.length = 0;
     if (this.scene.environment) this.scene.environment = null;
     this.envRenderTarget?.dispose();
     this.envRenderTarget = null;

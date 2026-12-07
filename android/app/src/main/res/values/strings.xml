@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Pelagic Sanctuary</string>
+    <string name="title_activity_main">Pelagic Sanctuary</string>
+    <string name="package_name">com.pelagicsanctuary.game</string>
+    <string name="custom_url_scheme">com.pelagicsanctuary.game</string>
+</resources>
