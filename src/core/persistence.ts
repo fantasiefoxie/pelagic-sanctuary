@@ -39,6 +39,23 @@ const database = openDB<PelagicDB>('pelagic-sanctuary', 2, {
   },
 });
 
+export function loadMutedPref(): boolean {
+  try {
+    return localStorage.getItem('pelagic-muted') === '1';
+  } catch (error) {
+    console.warn('[pelagic-save] failed to load mute preference', error);
+    return false;
+  }
+}
+
+export function saveMutedPref(muted: boolean): void {
+  try {
+    localStorage.setItem('pelagic-muted', muted ? '1' : '0');
+  } catch (error) {
+    console.warn('[pelagic-save] failed to save mute preference', error);
+  }
+}
+
 export async function saveProgress(id: string, growth: number, growthLevel: number, xp: number): Promise<void> {
   const db = await database;
   await db.put('progress', { id, growth, growthLevel, xp, updated: Date.now() });

@@ -194,6 +194,7 @@ export class OceanWorld {
   private propPrototypes: THREE.Object3D[] = [];
   private fishPrototypes: THREE.Object3D[] = [];
   private fishes: AmbientFish[] = [];
+  private propSway: Array<{ holder: THREE.Group; phase: number }> = [];
   private kelpGeometry: THREE.BufferGeometry;
   private grassGeometry: THREE.BufferGeometry;
   private coralGeometry: THREE.BufferGeometry;
@@ -953,6 +954,12 @@ export class OceanWorld {
       if (shaft.position.z > playerPosition.z + 380) shaft.position.z -= 760;
     }
     this.updateAmbientFish(motionDt, playerPosition);
+    // Kenney plant sway (#21): driven by this.clock exactly like the landmark
+    // bob/pulse above, so it inherits the motionScale gating via motionDt
+    // (frozen at motionScale 0, slowed at 0.25 under reduced motion).
+    for (const plant of this.propSway) {
+      plant.holder.rotation.z = Math.sin(this.clock * 0.8 + plant.phase) * 0.045;
+    }
     this.rebuildChunks(playerPosition.x, playerPosition.z);
   }
 
@@ -1074,10 +1081,17 @@ export class OceanWorld {
     const dirX = vx * FISH_FORWARD_X_SIGN;
     const dirZ = vz * FISH_FORWARD_X_SIGN;
     fish.group.position.set(x, y, z);
+    // Tail sway (#19): yaw oscillation whose frequency scales inversely with
+    // body length (small fish sway faster), reusing the existing per-fish
+    // bobPhase so buildFishPlans consumes no extra RNG. Derived purely from
+    // this.clock, so it inherits the motionScale freeze/slowdown.
+    const swayFreq = clamp(4 / fish.length, 0.9, 3.2);
+    const yawOffset = Math.sin(this.clock * swayFreq * 2 + fish.bobPhase) * 0.055 * (0.5 + 0.5 * Math.min(fish.length, 3) / 3);
     // rotation.y maps local +X to (cos, 0, -sin); solve for the heading yaw.
-    fish.group.rotation.y = Math.atan2(-dirZ, dirX);
+    fish.group.rotation.y = Math.atan2(-dirZ, dirX) + yawOffset;
     fish.group.rotation.x = fish.bank;
-    fish.group.rotation.z = 0;
+    // Pitch (#20) tied to the same bob cycle as the vertical bob above.
+    fish.group.rotation.z = Math.cos(this.clock * fish.bobFrequency + fish.bobPhase) * 0.07;
   }
 
   /** Diagnostic snapshot of the ambient GLB fish (used by the audit hook/tests). */
@@ -1159,11 +1173,15 @@ export class OceanWorld {
       const holder = new THREE.Group();
       // clone() shares geometry/materials with the prototype by default.
       const inner = prototype.clone(true);
-      if (plan.spec.kind === 'plant') {
+      if (plan.spec.kind === 'plant' || plan.spec.kind === 'rock') {
         // Kenney bush vertex colours render bright mint underwater; clone the
         // materials (dispose collects them from propsGroup) and multiply the
         // colour toward deep sea-green so they sit in the scene palette.
-        const tint = new THREE.Color(0.38, 0.72, 0.58);
+        // Rocks (#29) get the same cloned-material treatment with a mild
+        // grey-teal multiplier instead.
+        const tint = plan.spec.kind === 'plant'
+          ? new THREE.Color(0.38, 0.72, 0.58)
+          : new THREE.Color(0.72, 0.78, 0.75);
         inner.traverse((object) => {
           const mesh = object as THREE.Mesh;
           const material = mesh.material as THREE.Material | THREE.Material[] | undefined;
@@ -1186,6 +1204,11 @@ export class OceanWorld {
       const sink = plan.spec.kind === 'rock' ? 0.28 : 0.08;
       holder.position.set(placement.x, floorY - sink * size.y * scale, placement.z);
       this.propsGroup.add(holder);
+      if (plan.spec.kind === 'plant') {
+        // Tracked for the #21 sway in update(); phase is a deterministic
+        // function of the placement coords (no RNG, layouts stay stable).
+        this.propSway.push({ holder, phase: placement.x * 0.13 + placement.z * 0.07 });
+      }
     }
   }
 
@@ -1317,6 +1340,7 @@ export class OceanWorld {
     this.propPrototypes.length = 0;
     this.fishPrototypes.length = 0;
     this.propPlans.length = 0;
+    this.propSway.length = 0;
     this.fishes.length = 0;
     if (this.scene.environment) this.scene.environment = null;
     this.envRenderTarget?.dispose();

@@ -52,7 +52,10 @@ export function readCloudSave(): CloudSave | null {
   if (!raw) return null;
   try {
     const parsed = JSON.parse(raw) as Partial<CloudSave>;
-    if (parsed.version !== 1) return null;
+    if (parsed.version !== 1) {
+      console.warn(`[pelagic-save] unsupported cloud save version ${parsed.version} ignored`);
+      return null;
+    }
     const numbers = parsed.volumes;
     return {
       version: 1,

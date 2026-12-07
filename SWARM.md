@@ -64,6 +64,12 @@ they are genuinely licence-clean and useful.
 - Honest limits: frame-rate figures are SwiftShader (software GL) only; fun/balance still need a human session; juice --all remains slow (~15-20s/creature) even sharded.
 - Verifier round (on this diff) BLOCKED on one major: qa-battery never set a nonzero exit code. Fixed (finally block sets exitCode=1 on any failed check/collected error; proven both ways — injected-failure copy exits 1, clean battery exits 0 at 30/30), plus its two nits (ecosystem while->if, juice argValue NaN guard). Smoke re-passed after all fixes.
 
+## Top-100 upgrades sprint (after 37f888b)
+- Backlog of record: UPGRADES.md (100 items; ~40 marked NOW). Implemented this sprint via 3 parallel workers + manager integration + tests/tooling worker: lazy card art, zone counts, search clear, continue chip, look/FOV/invert settings, focus trap + Escape, SR live status, OS reduced-motion default (already present, verified), context-loss overlay, photo downscale, HUD 15 Hz throttle, audio limiter + whoosh/low-oxygen cues + mute persistence, ecosystem starter food + far-agent half-rate steering, GLB fish sway/pitch, plant sway + rock tint, HUD phone layout (previous round) + low-O2 text.
+- New gates: scripts/catalog-check.mjs (real defects found: 5 presentational bioFunctions lack tuning entries — checker now validates display/feedback contracts as errors and tuning gaps as warnings, since tune() fallbacks are by design), node:test unit suite (68 tests), GitHub CI workflow, verify chains prepend unit+catalog checks, package version 0.2.0 (SW cache rotates).
+- Results: typecheck/unit(68)/catalog/build/sw-parse/smoke/juice(representative+all-shards previous round)/playtest PASS; qa:battery extended to 37 checks, 37/37 PASS exit 0 (twice flaked on SwiftShader timing in harness waits — fixed with polling/longer timeouts, not game changes; one real find: continueBtn needed an accessible name while empty).
+- Honest scope: juice --all was not re-run end-to-end this round (representative 260 checks + sprites() over all 199 inside it passed); far-agent half-rate steering is the riskiest change and is covered by representative juice + battery loop checks, not a full replay.
+
 ## Rules
 - No file edits while final verification is in flight.
 - Every external asset has source+licence in public/ASSETS.md.

@@ -91,7 +91,7 @@ export class Hud {
   private bar(x: number, y: number, w: number, label: string, value: number, max: number, color: string): void {
     const ctx = this.ctx;
     const ratio = clamp01(value / Math.max(1, max));
-    ctx.font = '700 10px "Trebuchet MS", sans-serif';
+    ctx.font = '700 11px "Trebuchet MS", sans-serif';
     ctx.fillStyle = 'rgba(246,241,226,0.75)';
     ctx.textAlign = 'left';
     ctx.fillText(label.toUpperCase(), x, y - 4);
@@ -295,6 +295,20 @@ export class Hud {
       ctx.fillStyle = '#e9c893';
       ctx.font = '700 11px "Trebuchet MS", sans-serif';
       ctx.fillText(state.event.toUpperCase(), w / 2, centreY);
+      centreY += 18;
+    }
+    // Low-oxygen cue (#63): PlayerSnapshot has no airBreather boolean; its
+    // breathing string is 'Breathing air'/'Holding breath' for air breathers
+    // and e.g. 'Extracting oxygen' for water breathers, so gate on those two
+    // values (a plain "not from water" test would fire for water breathers
+    // too, since none of their strings contain that phrase).
+    const breathesAir =
+      (state.player.breathing === 'Breathing air' || state.player.breathing === 'Holding breath') &&
+      !state.player.breathing.toLowerCase().includes('from water');
+    if (breathesAir && state.player.oxygen / Math.max(1, state.player.maxOxygen) < 0.3) {
+      ctx.fillStyle = '#ef9a87';
+      ctx.font = '800 11px "Trebuchet MS", sans-serif';
+      ctx.fillText('LOW OXYGEN — SURFACE TO BREATHE', w / 2, centreY);
       centreY += 18;
     }
     if (state.calm) {

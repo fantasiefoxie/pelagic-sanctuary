@@ -44,6 +44,8 @@ interface Elements {
   rarity: HTMLElement;
   mark: HTMLElement;
   chips: HTMLButtonElement[];
+  searchClear?: HTMLButtonElement | null;
+  continueBtn?: HTMLButtonElement | null;
 }
 
 // Catalog scientific-name slug -> HF thumb slug, only for true same-species
@@ -253,6 +255,8 @@ export class Interface {
   private portraitCtx: CanvasRenderingContext2D;
   private cards = new Map<string, HTMLButtonElement>();
   private detach: Array<() => void> = [];
+  private cardObserver: IntersectionObserver | null = null;
+  private continueDef: CreatureDef | null = null;
 
   constructor(private catalog: Catalog, private callbacks: UiCallbacks) {
     const byId = (id: string): HTMLElement => {
@@ -296,7 +300,10 @@ export class Interface {
       rarity: byId('dRarity'),
       mark: byId('dMark'),
       chips: Array.from(document.querySelectorAll<HTMLButtonElement>('.chip[data-zone]')),
+      searchClear: document.getElementById('searchClear') as HTMLButtonElement | null,
+      continueBtn: document.getElementById('continueBtn') as HTMLButtonElement | null,
     };
+    this.refreshZoneChipCounts();
     const context = this.el.portrait.getContext('2d');
     if (!context) throw new Error('portrait canvas unavailable');
     this.portraitCtx = context;
@@ -336,6 +343,15 @@ export class Interface {
       this.query = this.el.search.value.toLowerCase().trim();
       this.applyFilter();
     }) as EventListener);
+    if (this.el.searchClear) {
+      const searchClear = this.el.searchClear;
+      this.listen(searchClear, 'click', (() => {
+        this.el.search.value = '';
+        this.query = '';
+        this.applyFilter();
+        this.el.search.focus();
+      }) as EventListener);
+    }
     for (const chip of this.el.chips) {
       this.listen(chip, 'click', (() => {
         const zone = chip.dataset.zone ?? 'all';
@@ -397,6 +413,12 @@ export class Interface {
       this.el.portrait.classList.add('spin');
       this.callbacks.onSound();
     }) as EventListener);
+    if (this.el.continueBtn) {
+      const continueBtn = this.el.continueBtn;
+      this.listen(continueBtn, 'click', (() => {
+        if (this.continueDef) this.select(this.continueDef);
+      }) as EventListener);
+    }
     this.listen(this.el.guideClose, 'click', (() => this.callbacks.onResume()) as EventListener);
     this.listen(this.el.guideOpen, 'click', (() => this.showGuide(this.journal)) as EventListener);
     this.listen(this.el.resume, 'click', (() => this.callbacks.onResume()) as EventListener);
@@ -422,11 +444,43 @@ export class Interface {
     }
     this.buildGrid();
     this.select(this.selected);
+    this.refreshContinueBtn();
   }
 
   private listen(target: EventTarget, type: string, handler: EventListener): void {
     target.addEventListener(type, handler);
     this.detach.push(() => target.removeEventListener(type, handler));
+  }
+
+  private refreshZoneChipCounts(): void {
+    for (const chip of this.el.chips) {
+      const zone = chip.dataset.zone;
+      if (!zone || zone === 'all') continue;
+      const label = (chip.textContent ?? '').trim().replace(/\s*\(\d+\)\s*$/, '');
+      if (!label) continue;
+      const count = this.catalog.creatures.filter((def) => def.zone === zone).length;
+      chip.textContent = `${label} (${count})`;
+    }
+  }
+
+  private refreshContinueBtn(): void {
+    const btn = this.el.continueBtn;
+    if (!btn) return;
+    let last: string | null = null;
+    try {
+      last = localStorage.getItem('pelagic-last');
+    } catch {
+      void 0;
+    }
+    const found = last ? this.catalog.creatures.find((creature) => creature.id === last) ?? null : null;
+    this.continueDef = found;
+    if (!found) {
+      btn.classList.add('hidden');
+      return;
+    }
+    btn.textContent = `Continue as ${found.name}`;
+    btn.setAttribute('aria-label', `Continue as ${found.name}`);
+    btn.classList.remove('hidden');
   }
 
   private applyFilter(): void {
@@ -478,8 +532,24 @@ export class Interface {
   }
 
   private buildGrid(): void {
+    this.cardObserver?.disconnect();
+    this.cardObserver = null;
     this.el.grid.replaceChildren();
     this.cards.clear();
+    const artByCard = new Map<Element, { art: HTMLCanvasElement; def: CreatureDef }>();
+    const pendingArt: Array<{ card: HTMLButtonElement; art: HTMLCanvasElement; def: CreatureDef }> = [];
+    if (typeof IntersectionObserver !== 'undefined') {
+      this.cardObserver = new IntersectionObserver((entries) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          const pending = artByCard.get(entry.target);
+          if (!pending) continue;
+          artByCard.delete(entry.target);
+          this.cardObserver?.unobserve(entry.target);
+          drawCardArt(pending.art, pending.def);
+        }
+      }, { root: this.el.grid, threshold: 0.01 });
+    }
     const fragment = document.createDocumentFragment();
     for (const def of this.filtered.slice(0, 400)) {
       const card = document.createElement('button');
@@ -491,7 +561,8 @@ export class Interface {
       art.className = 'card-art';
       art.width = 240;
       art.height = 108;
-      drawCardArt(art, def);
+      if (this.cardObserver) pendingArt.push({ card, art, def });
+      else drawCardArt(art, def);
       const pixel = document.createElement('img');
       pixel.className = 'pixel-art';
       pixel.alt = '';
@@ -557,6 +628,12 @@ export class Interface {
       fragment.append(card);
     }
     this.el.grid.append(fragment);
+    if (this.cardObserver) {
+      for (const pending of pendingArt) {
+        artByCard.set(pending.card, { art: pending.art, def: pending.def });
+        this.cardObserver.observe(pending.card);
+      }
+    }
   }
 
   select(def: CreatureDef): void {
@@ -884,6 +961,7 @@ export class Interface {
   }
 
   showMenu(): void {
+    this.refreshContinueBtn();
     this.applyFilter();
     this.el.boot.classList.add('hidden');
     this.el.menu.classList.remove('hidden');
@@ -998,6 +1076,8 @@ export class Interface {
   }
 
   dispose(): void {
+    this.cardObserver?.disconnect();
+    this.cardObserver = null;
     for (const remover of this.detach) remover();
     this.detach.length = 0;
   }

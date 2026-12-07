@@ -25,6 +25,10 @@ interface Agent {
   escapeBoost: number;
   cachedPrey: Agent | null;
   cachedThreat: Agent | null;
+  /** Last steering vector/speedScale computed for this agent (#3 half-rate reuse). */
+  cachedSteer: THREE.Vector3;
+  cachedSpeedScale: number;
+  steerReady: boolean;
   wander: THREE.Vector3;
   wanderTimer: number;
   alert: number;
@@ -90,6 +94,7 @@ export class Ecosystem {
   private byZone: Record<Zone, CreatureDef[]>;
   private accumulator = 0;
   private initialSpawns = 0;
+  private foodsSeeded = false;
   private scratch = new THREE.Object3D();
   // Reused steering/overlap scratches: each is written and fully consumed within
   // a single agent iteration and never stored/returned beyond it.
@@ -185,6 +190,9 @@ export class Ecosystem {
       escapeBoost: 0,
       cachedPrey: null,
       cachedThreat: null,
+      cachedSteer: new THREE.Vector3(),
+      cachedSpeedScale: 0.5,
+      steerReady: false,
       wander: new THREE.Vector3(x + this.rng.range(-30, 30), y + this.rng.range(-8, 8), z + this.rng.range(-30, 30)),
       wanderTimer: this.rng.range(1, 5),
       alert: 0,
@@ -318,6 +326,9 @@ export class Ecosystem {
       escapeBoost: 0,
       cachedPrey: null,
       cachedThreat: null,
+      cachedSteer: new THREE.Vector3(),
+      cachedSpeedScale: 0.5,
+      steerReady: false,
       wander: position.clone(),
       wanderTimer: this.rng.range(1, 4),
       alert: 0,
@@ -383,6 +394,35 @@ export class Ecosystem {
       this.accumulator = 0;
       this.spawnAgent(world, player);
     }
+    if (!this.foodsSeeded) {
+      // Starter food (#2): on the first update only, activate up to 8 inactive
+      // foods in a disc within 25 m of the player (radius <= 20 horizontal,
+      // +-6 vertical, so the 3D distance stays under 25 m), y clamped above
+      // the seabed at the food's own x/z. Types cycle through those the
+      // player's diet accepts (compatible()), so every species gets food it
+      // can actually eat; nutrition mirrors updateFood's natural spawns.
+      this.foodsSeeded = true;
+      const starterTypes = (['plankton', 'algae', 'prey', 'detritus'] as FoodType[])
+        .filter((type) => this.compatible(player.def.diet, type));
+      let seeded = 0;
+      for (const food of this.foods) {
+        if (seeded >= 8) break;
+        if (food.active) continue;
+        const angle = this.rng.range(0, Math.PI * 2);
+        const radius = Math.sqrt(this.rng.next()) * 20;
+        const x = player.position.x + Math.cos(angle) * radius;
+        const z = player.position.z + Math.sin(angle) * radius;
+        food.type = starterTypes.length > 0 ? starterTypes[seeded % starterTypes.length] : 'pearl';
+        food.nutrition = food.type === 'pearl' ? 34 : food.type === 'prey' ? 24 : food.type === 'algae' ? 15 : 10;
+        food.position.set(
+          x,
+          clamp(player.position.y + this.rng.range(-6, 6), world.heightAt(x, z) + 1, -1.5),
+          z,
+        );
+        food.active = true;
+        seeded += 1;
+      }
+    }
     this.updateFood(safeDt, world, player, time);
 
     const ability = player.activeAbility;
@@ -424,16 +464,6 @@ export class Ecosystem {
         onDiscover(agent.def);
       }
 
-      agent.wanderTimer -= safeDt;
-      if (agent.wanderTimer <= 0) {
-        agent.wanderTimer = this.rng.range(2.5, 7);
-        agent.wander.set(
-          agent.position.x + this.rng.range(-30, 30),
-          clamp(agent.position.y + this.rng.range(-12, 12), world.heightAt(agent.position.x, agent.position.z) + 3, -2),
-          agent.position.z + this.rng.range(-30, 30),
-        );
-      }
-
       const hidden = ability === 'camouflage' || (ability === 'ink' && this.inkLife > 0 && distance < 22);
       const threatRange = detectionRange(player.def) * (player.currentSpeed > 6 ? 1.25 : 1);
       const playerThreat = !hidden && distance < threatRange && player.def.stats.health > agent.def.stats.health * 1.3 && player.def.behavior.aggression > 0.5;
@@ -446,7 +476,32 @@ export class Ecosystem {
       let threatAgent = agent.cachedThreat && !agent.cachedThreat.dead ? agent.cachedThreat : null;
       let preyDistance = prey ? prey.position.distanceTo(agent.position) : Infinity;
       let threatDistance = threatAgent ? threatAgent.position.distanceTo(agent.position) : Infinity;
-      const decide = (this.frameCount + Number(agent.uid.slice(1))) % 4 === 0;
+      // Far-agent half-rate steering (#3): agents >120 m from the player run
+      // the decide/steer phase (wander repick, prey/threat rescan, flock scan,
+      // current/diel adjustments) only on alternate frames, reusing the last
+      // computed steer/speedScale on the skipped frames. The uid offset in
+      // the parity staggers far agents across frames, and because the decide
+      // cadence below is (frameCount + uid) % 4, every decide frame is also a
+      // steering frame, so no rescan is ever missed (the cached speedScale
+      // also freezes the duel/escape multiplier between steering frames —
+      // far-field only). Agents within 120 m
+      // (initial spawns, duel/bond partners near the player) always take the
+      // runSteering path and are behaviour-identical. Integration below
+      // (velocity damping, Yuka vehicle, position advance, rig transform)
+      // still runs every frame with freshly recomputed prey/threat distances.
+      const uidNumber = Number(agent.uid.slice(1));
+      const runSteering = distance <= 120 || !agent.steerReady || (this.frameCount + uidNumber) % 2 === 0;
+      if (runSteering) {
+      agent.wanderTimer -= safeDt;
+      if (agent.wanderTimer <= 0) {
+        agent.wanderTimer = this.rng.range(2.5, 7);
+        agent.wander.set(
+          agent.position.x + this.rng.range(-30, 30),
+          clamp(agent.position.y + this.rng.range(-12, 12), world.heightAt(agent.position.x, agent.position.z) + 3, -2),
+          agent.position.z + this.rng.range(-30, 30),
+        );
+      }
+      const decide = (this.frameCount + uidNumber) % 4 === 0;
       if (!hidden && decide) {
         prey = null;
         threatAgent = null;
@@ -551,6 +606,13 @@ export class Ecosystem {
       steer.y = clamp(steer.y, -0.65, 0.65);
       steer.addScaledVector(world.currentAt(agent.position.x, agent.position.z, time, this.currentScratch), agent.def.movement === 'drifting' ? 1.4 : 0.35);
       steer.normalize();
+      agent.cachedSteer.copy(steer);
+      agent.cachedSpeedScale = speedScale;
+      agent.steerReady = true;
+      } else {
+        steer.copy(agent.cachedSteer);
+        speedScale = agent.cachedSpeedScale;
+      }
 
       const cruise = (agent.def.speed * 6 + 1) * speedScale * (agent.def.movement === 'drifting' ? 0.45 : 1);
       agent.speed = damp(agent.speed, cruise, 1.6, safeDt);
@@ -805,6 +867,9 @@ export class Ecosystem {
       escapeBoost: 0,
       cachedPrey: null,
       cachedThreat: null,
+      cachedSteer: new THREE.Vector3(),
+      cachedSpeedScale: 0.5,
+      steerReady: false,
       wander: juvenilePosition.clone(),
       wanderTimer: this.rng.range(1, 4),
       alert: 0,

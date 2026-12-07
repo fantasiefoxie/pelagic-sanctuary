@@ -23,6 +23,10 @@ const SAMPLE_THROTTLE_MS = 150;
 export class AudioEngine {
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null;
+  private limiter: DynamicsCompressorNode | null = null;
+  private noiseBuffer: AudioBuffer | null = null;
+  private lastBoostWhooshAt = 0;
+  private lastLowOxygenAt = 0;
   private music: GainNode | null = null;
   private sfx: GainNode | null = null;
   private wet: GainNode | null = null;
@@ -65,7 +69,14 @@ export class AudioEngine {
     this.ctx = ctx;
     this.master = ctx.createGain();
     this.master.gain.value = this.muted ? 0 : 0.55 * this.volumeMaster;
-    this.master.connect(ctx.destination);
+    this.limiter = ctx.createDynamicsCompressor();
+    this.limiter.threshold.value = -3;
+    this.limiter.knee.value = 18;
+    this.limiter.ratio.value = 12;
+    this.limiter.attack.value = 0.003;
+    this.limiter.release.value = 0.25;
+    this.master.connect(this.limiter);
+    this.limiter.connect(ctx.destination);
 
     const convolver = ctx.createConvolver();
     const length = Math.floor(ctx.sampleRate * 1.8);
@@ -474,6 +485,57 @@ export class AudioEngine {
     this.tone(660, 0.12, 'sine', 0.05, 120, 0, this.sfx);
   }
 
+  boostWhoosh(): void {
+    const ctx = this.ctx;
+    if (!ctx || !this.sfx) return;
+    const now = performance.now();
+    if (now - this.lastBoostWhooshAt < 150) return;
+    this.lastBoostWhooshAt = now;
+    this.sfxCount += 1;
+    try {
+      if (!this.noiseBuffer) {
+        const length = Math.floor(ctx.sampleRate * 0.5);
+        this.noiseBuffer = ctx.createBuffer(1, length, ctx.sampleRate);
+        const data = this.noiseBuffer.getChannelData(0);
+        for (let i = 0; i < length; i += 1) data[i] = this.rng.next() * 2 - 1;
+      }
+      const at = ctx.currentTime;
+      const source = ctx.createBufferSource();
+      source.buffer = this.noiseBuffer;
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.Q.value = 1.4;
+      filter.frequency.setValueAtTime(400, at);
+      filter.frequency.exponentialRampToValueAtTime(1200, at + 0.22);
+      const envelope = ctx.createGain();
+      envelope.gain.setValueAtTime(0.0001, at);
+      envelope.gain.exponentialRampToValueAtTime(0.14, at + 0.11);
+      envelope.gain.exponentialRampToValueAtTime(0.0001, at + 0.22);
+      source.connect(filter);
+      filter.connect(envelope);
+      envelope.connect(this.sfx);
+      source.onended = () => {
+        source.disconnect();
+        filter.disconnect();
+        envelope.disconnect();
+      };
+      source.start(at);
+      source.stop(at + 0.24);
+    } catch {
+      void 0;
+    }
+  }
+
+  lowOxygen(): void {
+    if (!this.ctx || !this.sfx) return;
+    const now = performance.now();
+    if (now - this.lastLowOxygenAt < 3500) return;
+    this.lastLowOxygenAt = now;
+    this.sfxCount += 1;
+    this.tone(220, 0.12, 'sine', 0.05, 0, 0, this.sfx);
+    this.tone(196, 0.12, 'sine', 0.05, 0, 0.18, this.sfx);
+  }
+
   dispose(): void {
     for (const voice of this.voices) {
       try {
@@ -506,6 +568,11 @@ export class AudioEngine {
     this.nextGurgleAt = 0;
     void this.ctx?.close();
     this.ctx = null;
+    this.limiter?.disconnect();
+    this.limiter = null;
+    this.noiseBuffer = null;
+    this.lastBoostWhooshAt = 0;
+    this.lastLowOxygenAt = 0;
     this.master = null;
     this.music = null;
     this.sfx = null;

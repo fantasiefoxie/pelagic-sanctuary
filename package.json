@@ -1,6 +1,6 @@
 {
   "name": "pelagic-sanctuary",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -8,14 +8,16 @@
     "build": "npm run piskel && tsc --noEmit && vite build",
     "piskel": "node tools/generate_piskel.mjs",
     "typecheck": "tsc --noEmit",
+    "test:unit": "node scripts/unit-test.mjs",
+    "check:catalog": "node scripts/catalog-check.mjs",
     "preview": "vite preview --host 0.0.0.0",
     "catalog": "python3 tools/generate_catalog.py",
     "smoke": "node scripts/smoke.mjs",
     "juice-audit": "node scripts/juice-audit.mjs",
     "playtest": "node scripts/playtest.mjs",
     "qa:battery": "node scripts/qa-battery.mjs",
-    "verify": "npm run build && npm run smoke && npm run juice-audit && npm run playtest",
-    "verify:full": "npm run build && npm run smoke && npm run juice-audit -- --all && npm run playtest",
+    "verify": "npm run test:unit && npm run check:catalog && npm run build && npm run smoke && npm run juice-audit && npm run playtest",
+    "verify:full": "npm run test:unit && npm run check:catalog && npm run build && npm run smoke && npm run juice-audit -- --all && npm run playtest",
     "steam:dev": "npm run build && electron steam",
     "steam:package": "npm run build && node tools/package-steam.mjs"
   },

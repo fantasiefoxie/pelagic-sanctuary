@@ -28,6 +28,8 @@ const OPPOSITES: Record<string, string> = {
 };
 
 export class Input {
+  lookSensitivity = 1;
+  invertY = false;
   private keys = new Set<string>();
   private held = { boost: false, eat: false, ability: false, ascend: false, descend: false, bond: false };
   private frame: InputFrame = {
@@ -86,6 +88,19 @@ export class Input {
   }
 
   private bind(): void {
+    const suppressContextMenu = (element: HTMLElement): void => {
+      this.on(element, 'contextmenu', ((event: Event) => {
+        event.preventDefault();
+      }) as EventListener);
+    };
+    suppressContextMenu(this.canvas);
+    suppressContextMenu(this.stickZone);
+    suppressContextMenu(this.buttons.boost);
+    suppressContextMenu(this.buttons.eat);
+    suppressContextMenu(this.buttons.ability);
+    suppressContextMenu(this.buttons.bond);
+    if (this.buttons.photo) suppressContextMenu(this.buttons.photo);
+
     this.on(window, 'keydown', ((event: KeyboardEvent) => {
       const target = event.target;
       if (target instanceof HTMLInputElement || target instanceof HTMLSelectElement
@@ -299,6 +314,9 @@ export class Input {
       eat = eat || padEat;
       ability = ability || padAbility;
     }
+
+    lookX *= this.lookSensitivity;
+    lookY *= this.lookSensitivity * (this.invertY ? -1 : 1);
 
     this.frame.moveX = finite(keyboardX);
     this.frame.moveY = finite(keyboardY);

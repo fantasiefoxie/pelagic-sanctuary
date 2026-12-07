@@ -1,4 +1,4 @@
-// Deep QA battery (30 checks): boot/onboarding persistence, menu
+// Deep QA battery (37 checks): boot/onboarding persistence, menu
 // search/sort/art/random, accessibility DOM invariants, core loop
 // (swim/photo/xp/sfx), rapid-input stability, progress/settings
 // persistence across reload, guide+photo album (IndexedDB), pause
@@ -110,7 +110,7 @@ try {
   await page.locator('#search').fill('Anchovy');
   await page.waitForTimeout(500);
   await page.locator('#grid .card').first().click();
-  await page.locator('#playBtn').click();
+  await page.locator('#playBtn').click({ timeout: 60000 });
   await page.waitForSelector('#menu', { state: 'hidden', timeout: 15000 });
   await page.waitForTimeout(2500);
   const s0 = await sample();
@@ -156,7 +156,7 @@ try {
   check('persistence: progress keys written', stored.hasProgress, stored.keys.slice(0, 8).join(','));
 
   // guide after photo (IndexedDB album) + journal
-  await page.locator('#playBtn').click();
+  await page.locator('#playBtn').click({ timeout: 60000 });
   await page.waitForTimeout(2000);
   await page.keyboard.press('KeyF');
   await page.waitForTimeout(1500);
@@ -182,6 +182,22 @@ try {
   check('pause: motion toggle applies reduced-motion', reduced, `${m0} -> ${await page.locator('#motionBtn').textContent()}`);
   await page.locator('#motionBtn').click(); // restore
   await page.waitForTimeout(300);
+  // Escape closes pause; Tab stays trapped inside the dialog
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(500);
+  const pauseAfterEsc = await page.locator('#pause').evaluate((n) => !n.classList.contains('hidden'));
+  check('pause: Escape resumes', !pauseAfterEsc);
+  await page.keyboard.press('KeyP');
+  await page.waitForTimeout(500);
+  let trapOk = true;
+  for (let i = 0; i < 15; i++) {
+    await page.keyboard.press('Tab');
+    await page.waitForTimeout(90);
+    const inside = await page.evaluate(() => document.getElementById('pause')?.contains(document.activeElement) ?? false);
+    if (!inside) { trapOk = false; break; }
+  }
+  check('a11y: Tab trapped inside pause dialog', trapOk);
+  // Pause is still open here, so settingsBtn (inside it) is clickable.
   await page.locator('#settingsBtn').click();
   await page.waitForTimeout(500);
   await page.locator('#volMaster').evaluate((el) => { el.value = '30'; el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); });
@@ -192,9 +208,43 @@ try {
   check('settings: master volume persists across reload', String(volAfter) === '30', `volMaster=${volAfter}`);
   // restore volume via localStorage-driven slider on next load is fine (test profile is throwaway)
 
+  // zone chip counts + search clear (menu state after reload)
+  const chipText = await page.locator('.chip[data-zone="reef"]').textContent();
+  check('menu: zone chips show creature counts', /\(\d+\)/.test(chipText ?? ''), chipText);
+  await page.locator('#search').fill('whale');
+  await page.waitForTimeout(300);
+  await page.locator('#searchClear').click();
+  await page.waitForTimeout(300);
+  const afterClear = await page.evaluate(() => ({ v: document.getElementById('search')?.value, cards: document.querySelectorAll('#grid .card').length }));
+  check('menu: search clear resets filter', afterClear.v === '' && afterClear.cards >= 100, JSON.stringify(afterClear));
+  // look settings persistence (FOV / sensitivity / invert Y)
+  await page.locator('#settingsMenuBtn').click();
+  await page.waitForTimeout(500);
+  await page.locator('#setFov').evaluate((el) => { el.value = '75'; el.dispatchEvent(new Event('input', { bubbles: true })); });
+  await page.locator('#setSens').evaluate((el) => { el.value = '150'; el.dispatchEvent(new Event('input', { bubbles: true })); });
+  await page.locator('#setInvertY').evaluate((el) => { el.checked = true; el.dispatchEvent(new Event('change', { bubbles: true })); });
+  await page.waitForTimeout(300);
+  await page.reload({ waitUntil: 'networkidle' });
+  await page.waitForSelector('#menu:not(.hidden)', { timeout: 60000 });
+  const lookAfter = await page.evaluate(() => ({
+    fov: document.getElementById('setFov')?.value,
+    sens: document.getElementById('setSens')?.value,
+    inv: document.getElementById('setInvertY')?.checked,
+  }));
+  check('settings: FOV/sensitivity/invertY persist', lookAfter.fov === '75' && lookAfter.sens === '150' && lookAfter.inv === true, JSON.stringify(lookAfter));
+
   // resize during play
-  await page.locator('#playBtn').click();
+  await page.locator('#playBtn').click({ timeout: 60000 });
   await page.waitForTimeout(2000);
+  // SR status updates on a 1s timer over clamped frame dt (<=0.12/frame), so
+  // under SwiftShader it can take several wall seconds after entering play.
+  let srText = '';
+  for (let i = 0; i < 12; i++) {
+    srText = await page.evaluate(() => document.getElementById('srStatus')?.textContent ?? '').catch(() => '');
+    if (srText.length > 3) break;
+    await page.waitForTimeout(1000);
+  }
+  check('a11y: screen-reader status announces zone/health', srText.length > 3 && /waters/.test(srText), srText);
   await page.setViewportSize({ width: 768, height: 1024 });
   await page.waitForTimeout(800);
   await page.setViewportSize({ width: 390, height: 844 });
@@ -204,6 +254,21 @@ try {
   await page.screenshot({ path: path.join(OUT, 'phone-play.png'), timeout: 120000 });
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.waitForTimeout(600);
+
+  // continue-as chip after returning to menu
+  await page.keyboard.press('KeyP');
+  await page.waitForTimeout(600);
+  await page.locator('#menuBtn').click();
+  await page.waitForSelector('#menu:not(.hidden)', { timeout: 60000 });
+  await page.waitForTimeout(600);
+  const continueInfo = await page.evaluate(() => {
+    const btn = document.getElementById('continueBtn');
+    return { hidden: btn?.classList.contains('hidden') ?? true, text: btn?.textContent ?? '' };
+  });
+  check('menu: continue-as chip shows last creature', !continueInfo.hidden && /Continue as/.test(continueInfo.text), continueInfo.text);
+  await page.locator('#playBtn').click({ timeout: 60000 });
+  await page.waitForSelector('#menu', { state: 'hidden', timeout: 60000 });
+  await page.waitForTimeout(1500);
 
   // offline service worker
   await page.evaluate(() => navigator.serviceWorker?.ready).catch(() => {});

@@ -18,7 +18,7 @@ import { Telemetry } from './core/telemetry';
 import { BIOLOGY, bioFeedback, bondGrowthBonus, electroreceptionRange, filterSpeedGate, senseBonus, triggeredBio } from './game/biology';
 import { auditSprites } from './game/auditor';
 import { buildCreature, setCreatureSpriteMode } from './game/creature';
-import { listPhotos, listProgress, loadProfile, loadProgress, savePhoto, saveProfile, saveProgress } from './core/persistence';
+import { listPhotos, listProgress, loadMutedPref, loadProfile, loadProgress, saveMutedPref, savePhoto, saveProfile, saveProgress } from './core/persistence';
 import gsap from 'gsap';
 import confetti from 'canvas-confetti';
 import { actionLabels, bindKey, getKeyMap, keyLabel, type GameAction } from './core/keymap';
@@ -87,6 +87,13 @@ const cloudStatus = document.getElementById('cloudStatus') as HTMLElement;
 const volMaster = document.getElementById('volMaster') as HTMLInputElement;
 const volMusic = document.getElementById('volMusic') as HTMLInputElement;
 const volSfx = document.getElementById('volSfx') as HTMLInputElement;
+const setFov = document.getElementById('setFov') as HTMLInputElement;
+const setSens = document.getElementById('setSens') as HTMLInputElement;
+const setInvertY = document.getElementById('setInvertY') as HTMLInputElement;
+const srStatus = document.getElementById('srStatus') as HTMLElement;
+const ctxLost = document.getElementById('ctxLost') as HTMLElement;
+const ctxReloadBtn = document.getElementById('ctxReloadBtn') as HTMLButtonElement;
+const pauseCreature = document.getElementById('pauseCreature') as HTMLElement;
 const atlas = document.getElementById('atlas') as HTMLElement;
 const atlasCanvas = document.getElementById('atlasCanvas') as HTMLCanvasElement;
 const atlasOpen = document.getElementById('atlasOpen') as HTMLButtonElement;
@@ -94,6 +101,15 @@ const atlasClose = document.getElementById('atlasClose') as HTMLButtonElement;
 const onboarding = document.getElementById('onboarding') as HTMLElement;
 const onboardStart = document.getElementById('onbStart') as HTMLButtonElement;
 const onboardDont = document.getElementById('onbDont') as HTMLInputElement;
+if (window.matchMedia('(hover: none) and (pointer: coarse)').matches) {
+  // Onboarding wording for touch players (same row order as index.html).
+  const touchHints = ['Left touch stick · drag the water to look', 'Drag the water to look around', 'Touch SWIM', 'Touch EAT', 'Touch CALL', 'Touch BOND', 'Touch PHOTO', 'Top-right buttons'];
+  const hintSpans = document.querySelectorAll('#onboarding .onb-grid > div span');
+  hintSpans.forEach((span, index) => {
+    const text = touchHints[index];
+    if (text) span.textContent = text;
+  });
+}
 let pendingKey: GameAction | null = null;
 let quality: 'high' | 'low' | 'auto' = 'high';
 try {
@@ -243,6 +259,7 @@ let injectedFrame: Partial<InputFrame> | null = null;
 let injectedFrames = 0;
 let auditMode = false;
 let lastBoost = false;
+let prevGrowthLevel = 0;
 let boostPulses = 0;
 let thrustPulses = 0;
 let photoCountTotal = 0;
@@ -402,6 +419,7 @@ function toggleMute(): void {
   }
   audio.setMuted(!audio.isMuted);
   setMotifsMuted(audio.isMuted);
+  saveMutedPref(audio.isMuted);
   if (audio.isMuted) tikMute();
   else tikUnmute();
   muteBtn.textContent = audio.isMuted ? '♪̸' : '♫';
@@ -409,11 +427,15 @@ function toggleMute(): void {
   showToast(audio.isMuted ? 'Sound resting' : 'Sound returning');
 }
 
+let journalSaveWarned = false;
 function saveJournal(): void {
   try {
     localStorage.setItem('pelagic-journal', JSON.stringify(journal));
-  } catch {
-    void 0;
+  } catch (error) {
+    if (!journalSaveWarned) {
+      journalSaveWarned = true;
+      console.warn('[pelagic-save] journal save failed', error);
+    }
   }
   syncCloud();
 }
@@ -430,6 +452,9 @@ function initSoundLayers(): void {
 let lastRender = 0;
 let contextLost = false;
 let softwareRenderer = false;
+let hudThrottle = 1;
+let srTimer = 0;
+let srSignature = '';
 
 const gl = renderer.getContext();
 const debugInfo = gl.getExtension('WEBGL_debug_renderer_info');
@@ -442,9 +467,14 @@ if (softwareRenderer) renderer.setPixelRatio(1);
 disposables.listen(gameCanvas, 'webglcontextlost', ((event: Event) => {
   event.preventDefault();
   contextLost = true;
+  ctxLost.classList.remove('hidden');
 }) as EventListener);
 disposables.listen(gameCanvas, 'webglcontextrestored', (() => {
   contextLost = false;
+  ctxLost.classList.add('hidden');
+}) as EventListener);
+disposables.listen(ctxReloadBtn, 'click', (() => {
+  window.location.reload();
 }) as EventListener);
 
 const ui = new Interface(catalog, {
@@ -584,6 +614,32 @@ settingsMotionBtn.textContent = `Motion: ${reduceMotion ? 'Calm' : 'Full'}`;
 settingsQuality.value = quality;
 settingsMessages.value = messageMode;
 settingsHud.value = hudMode;
+// Camera/look preferences (FOV 50-80, sensitivity 50-200%, invert Y), persisted.
+try {
+  const savedFov = Number(localStorage.getItem('pelagic-fov'));
+  if (Number.isFinite(savedFov) && savedFov >= 50 && savedFov <= 80) {
+    camera.fov = savedFov;
+    camera.updateProjectionMatrix();
+  }
+  setFov.value = String(Math.round(camera.fov));
+  const savedSens = Number(localStorage.getItem('pelagic-sens'));
+  if (Number.isFinite(savedSens) && savedSens >= 50 && savedSens <= 200) {
+    input.lookSensitivity = savedSens / 100;
+    setSens.value = String(savedSens);
+  }
+  if (localStorage.getItem('pelagic-invertY') === '1') {
+    input.invertY = true;
+    setInvertY.checked = true;
+  }
+} catch {
+  void 0;
+}
+if (loadMutedPref()) {
+  audio.setMuted(true);
+  setMotifsMuted(true);
+  muteBtn.textContent = '♪̸';
+  muteBtn.setAttribute('aria-label', 'Unmute sound');
+}
 const bridge = desktop();
 let fullscreenEnabled = bridge ? bridge.getFullscreenSync() : Boolean(document.fullscreenElement);
 if (crazyLikely()) fullscreenBtn.classList.add('hidden');
@@ -681,6 +737,21 @@ bridge?.onFullscreenChange((enabled) => {
 });
 
 for (const slider of [volMaster, volMusic, volSfx]) disposables.listen(slider, 'input', (() => persistVolumes()) as EventListener);
+disposables.listen(setFov, 'input', (() => {
+  const value = clamp(Number(setFov.value) || 62, 50, 80);
+  camera.fov = value;
+  camera.updateProjectionMatrix();
+  try { localStorage.setItem('pelagic-fov', String(Math.round(value))); } catch { void 0; }
+}) as EventListener);
+disposables.listen(setSens, 'input', (() => {
+  const value = clamp(Number(setSens.value) || 100, 50, 200);
+  input.lookSensitivity = value / 100;
+  try { localStorage.setItem('pelagic-sens', String(Math.round(value))); } catch { void 0; }
+}) as EventListener);
+disposables.listen(setInvertY, 'change', (() => {
+  input.invertY = setInvertY.checked;
+  try { localStorage.setItem('pelagic-invertY', setInvertY.checked ? '1' : '0'); } catch { void 0; }
+}) as EventListener);
 disposables.listen(settingsBtn, 'click', (() => openSettings()) as EventListener);
 disposables.listen(settingsMenuBtn, 'click', (() => openSettings()) as EventListener);
 disposables.listen(settingsClose, 'click', (() => closeSettings()) as EventListener);
@@ -926,6 +997,7 @@ function startGame(def: CreatureDef, seedOverride?: number, progress?: { growth:
   bondTimer = 0;
   calmMode = false;
   oxygenWarned = false;
+  prevGrowthLevel = progress?.growthLevel ?? 0;
   surfaced = false;
   tideTimer = 55;
   activeEvent = '';
@@ -1034,6 +1106,9 @@ function pause(openGuide = false): void {
   saveJournal();
   saveExplored();
   audio.setPaused(true);
+  pauseCreature.textContent = player && world
+    ? `${activeDef.name} · ${activeDef.scientific} · depth ${Math.round(player.depth)} m · ${world.zone} waters`
+    : '';
   if (openGuide) {
     void refreshMastery();
     ui.setAchievements(achievements.list());
@@ -1167,6 +1242,7 @@ function updatePlaying(dt: number, frame: ReturnType<Input['poll']>): void {
     oxygenWarned = true;
     showToast(player.isAirBreathing ? 'Low air · swim to the surface' : 'The water feels thin · slow down', true);
     audio.danger();
+    audio.lowOxygen();
   }
   if (player.oxygen > player.maxOxygen * 0.6) oxygenWarned = false;
   if (player.isAirBreathing && player.position.y > -3.4 && !surfaced) {
@@ -1238,6 +1314,7 @@ function updatePlaying(dt: number, frame: ReturnType<Input['poll']>): void {
     boostPulses += 1;
     effects?.burst('bubbles', playerPosition, 0.55);
     audio.bubble();
+    audio.boostWhoosh();
   }
   lastBoost = frame.boost;
   if (frame.moveY > 0.5 && activeDef.speed < 0.1 && !lastThrust) {
@@ -1269,6 +1346,12 @@ function updatePlaying(dt: number, frame: ReturnType<Input['poll']>): void {
     impact(tune.feel.hitstopDamage, 0.22);
     audio.danger();
   });
+  if (player.growthLevel > prevGrowthLevel) {
+    prevGrowthLevel = player.growthLevel;
+    showToast(`You grew · level ${player.growthLevel}`, true);
+    celebrate(45);
+    audio.discover();
+  }
   bondTimer = Math.max(0, bondTimer - dt);
   if (frame.bond && bondTimer <= 0) {
     if (canBond() && ecosystem.bondNear(player.position, activeDef, 26)) {
@@ -1389,7 +1472,22 @@ function updatePlaying(dt: number, frame: ReturnType<Input['poll']>): void {
       if (postfx) postfx.render(0);
       else renderer.render(world.scene, camera);
       link.href = renderer.domElement.toDataURL('image/png');
-      void savePhoto(activeDef.name, link.href).catch((error: unknown) => console.warn('[pelagic-save] photo save failed', error));
+      // Store a downscaled JPEG in the album/cloud sync (hundreds of KB
+      // instead of multi-MB PNGs); the download above stays full-res PNG.
+      let storedPhoto = link.href;
+      try {
+        const scale = Math.min(1, 640 / renderer.domElement.width);
+        if (scale < 1) {
+          const copy = document.createElement('canvas');
+          copy.width = Math.round(renderer.domElement.width * scale);
+          copy.height = Math.round(renderer.domElement.height * scale);
+          copy.getContext('2d')?.drawImage(renderer.domElement, 0, 0, copy.width, copy.height);
+          storedPhoto = copy.toDataURL('image/jpeg', 0.82);
+        }
+      } catch {
+        // Fall back to storing the full PNG data.
+      }
+      void savePhoto(activeDef.name, storedPhoto).catch((error: unknown) => console.warn('[pelagic-save] photo save failed', error));
       if (!auditMode) link.click();
     } catch {
       void 0;
@@ -1588,12 +1686,80 @@ function frame(now: number): void {
     renderCount += 1;
     lastRender = now;
   }
-  if (state === 'playing' || state === 'paused' || state === 'guide') renderHud(dt);
-  else hud.clear();
+  if (state === 'playing' || state === 'paused' || state === 'guide') {
+    // HUD canvas redraw at ~15 Hz while playing (bars/blips don't need 60 Hz
+    // repaints); paused/guide states still render every frame.
+    hudThrottle += dt;
+    if (state !== 'playing' || hudThrottle >= 1 / 15) {
+      renderHud(hudThrottle);
+      hudThrottle = 0;
+    }
+  } else hud.clear();
+  // Screen-reader status: throttled, change-only zone + health-band updates.
+  srTimer += dt;
+  if (srTimer >= 1) {
+    srTimer = 0;
+    const band = !player ? '' : player.health < 25 ? 'critical health' : player.health < 55 ? 'low health' : 'healthy';
+    const signature = `${world?.zone ?? ''}:${band}`;
+    if (state === 'playing' && signature !== srSignature) {
+      srSignature = signature;
+      srStatus.textContent = `${activeDef.name}. ${band}. ${world?.zone ?? ''} waters.`;
+    }
+  }
   const level = telemetry.end(rawDt * 1000);
   if (level !== null && quality === 'auto') applyDprLevel(level);
   rafHandle = requestAnimationFrame(frame);
 }
+
+// Dialog focus trap + Escape handling (capture phase, so Escape never also
+// reaches the Input pause edge and double-toggles).
+const overlayPriority = ['ctxLost', 'settings', 'atlas', 'guide', 'pause', 'onboarding', 'menu'] as const;
+function topmostOverlay(): HTMLElement | null {
+  for (const id of overlayPriority) {
+    const el = document.getElementById(id);
+    if (el && !el.classList.contains('hidden')) return el;
+  }
+  return null;
+}
+disposables.listen(document, 'keydown', ((event: KeyboardEvent) => {
+  if (event.key === 'Tab') {
+    const top = topmostOverlay();
+    if (!top) return;
+    const focusables = [...top.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled]), select:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])')]
+      .filter((el) => el.getClientRects().length > 0);
+    if (focusables.length === 0) return;
+    const active = document.activeElement as HTMLElement | null;
+    if (!active || !top.contains(active)) {
+      event.preventDefault();
+      focusables[0].focus();
+    } else if (event.shiftKey && active === focusables[0]) {
+      event.preventDefault();
+      focusables[focusables.length - 1].focus();
+    } else if (!event.shiftKey && active === focusables[focusables.length - 1]) {
+      event.preventDefault();
+      focusables[0].focus();
+    }
+    return;
+  }
+  if (event.key !== 'Escape') return;
+  if (!settingsOverlay.classList.contains('hidden')) {
+    event.preventDefault();
+    event.stopPropagation();
+    closeSettings();
+  } else if (!atlas.classList.contains('hidden')) {
+    event.preventDefault();
+    event.stopPropagation();
+    atlasClose.click();
+  } else if (state === 'guide') {
+    event.preventDefault();
+    event.stopPropagation();
+    closeGuide();
+  } else if (state === 'paused') {
+    event.preventDefault();
+    event.stopPropagation();
+    resume();
+  }
+}) as EventListener, { capture: true });
 
 disposables.listen(guideBtn, 'click', (() => {
   if (state === 'playing') pause(true);
