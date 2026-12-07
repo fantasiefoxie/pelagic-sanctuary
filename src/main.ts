@@ -1680,6 +1680,8 @@ interface PelagicAuditApi {
   bio(): void;
   press(action: string, frames?: number): void;
   sample(): Record<string, number | boolean | string>;
+  fish(): Array<{ slug: string; loaded: boolean; length: number; centre: [number, number, number]; position: [number, number, number]; radius: number; velocity: [number, number] }>;
+  teleport(x: number, y: number, z: number): boolean;
   sprites(): Array<{ id: string; name: string; body: string; issue: string }>;
   runSelfTests(): Record<string, { pass: boolean; detail?: string }>;
 }
@@ -1774,6 +1776,16 @@ const auditApi: PelagicAuditApi = {
     tutorialStep,
     tutorialDone: tutorialDone ? 1 : 0,
   }),
+  fish: () => world?.ambientFishSnapshot() ?? [],
+  teleport: (x, y, z) => {
+    if (!player || !Number.isFinite(x + y + z)) return false;
+    player.position.set(x, y, z);
+    player.velocity.set(0, 0, 0);
+    cameraTarget.copy(player.position);
+    cameraAnchor.copy(player.position);
+    camera.position.set(player.position.x, player.position.y + 5, player.position.z + cameraZoom.value);
+    return true;
+  },
   sprites: () => auditSprites(catalog.creatures),
   runSelfTests: () => {
     const ids = catalog.creatures.map((creature) => creature.id);

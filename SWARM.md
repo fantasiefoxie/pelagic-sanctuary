@@ -42,8 +42,15 @@ they are genuinely licence-clean and useful.
 
 ## Manager integration checks
 - typecheck PASS; build PASS; smoke PASS (errors=[], touchButtons=6); juice-audit PASS (260 checks, spriteIssues=0, failures=0); playtest PASS (issues=[]).
-- Browser probes: all 24 HF assets HTTP 200 in-game; menu thumbs visible (Great White/Whale Shark/Blue Tang); smooth GLB fish glimpsed at fog distance (heading sign not close-up confirmed — FISH_FORWARD_X_SIGN in world.ts is the one-constant flip point).
-- Not committed: changes are in the working tree for review (25 modified files + SWARM.md + public/ASSETS.md + 145 asset files).
+- Browser probes: all 24 HF assets HTTP 200 in-game; menu thumbs visible (Great White/Whale Shark/Blue Tang).
+
+## Residual tuning round (after f73ab4d, verifier PASS #2)
+- GLB fish heading: close-up probe via new audit fish()/teleport() — Great White travels head-first across frames, so FISH_FORWARD_X_SIGN=1 confirmed correct, no flip.
+- Props: cliff_* slabs removed from scatter (read as boards in close-up), river rocks sunk 28%, plants tinted deep sea-green and scaled down.
+- Audio: RMS-measured retune. Ocean loop measured -39.1 dBFS RMS -> gain 3.3 into music bus (~-40 dBFS at the true 1/1/1 runtime defaults; verifier-caught correction from an initial 9.0 based on slider presets). Gurgle 0.15 -> 1.6 (was ~-60 dBFS, inaudible). Swirl 0.22 -> 0.35.
+- Thumbs: HF metadata.jsonl common-name analysis found no further confident aliases — all fuzzy candidates are different species (deliberately unmapped). Single true-synonym alias added: Ostracion cubicus -> ostracion_cubicum (coverage 35 -> 36/199).
+- Smoke: mobile goto hardened (60s + one retry) after a load-induced timeout flake; reruns pass.
+- HDRI 0.4: close-ups show natural GLB colours, no bleaching — kept.
 
 ## Rules
 - No file edits while final verification is in flight.

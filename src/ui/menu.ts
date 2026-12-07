@@ -46,8 +46,19 @@ interface Elements {
   chips: HTMLButtonElement[];
 }
 
+// Catalog scientific-name slug -> HF thumb slug, only for true same-species
+// synonyms (verified against the HF dataset metadata common names): the
+// catalog's Ostracion cubicus is the accepted Ostracion cubicum. Near-miss
+// genus relatives (e.g. Chaetodon lunula vs auriga) are deliberately NOT
+// mapped — showing a different species' photo under a scientific name would
+// mislabel the field guide.
+const FISH_THUMB_ALIASES: Record<string, string> = {
+  ostracion_cubicus: 'ostracion_cubicum',
+};
+
 function fishThumbSlug(scientific: string): string {
-  return scientific.toLowerCase().replace(/ /g, '_').replace(/[^a-z0-9_]/g, '');
+  const slug = scientific.toLowerCase().replace(/ /g, '_').replace(/[^a-z0-9_]/g, '');
+  return FISH_THUMB_ALIASES[slug] ?? slug;
 }
 
 function fishThumbUrl(slug: string): string {

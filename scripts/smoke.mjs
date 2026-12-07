@@ -202,8 +202,16 @@ try {
     if (!/WebGL/i.test(error.message)) errors.push(`mobile pageerror: ${error.message}`);
     else warnings.push(`mobile WebGL unavailable in headless: ${error.message}`);
   });
-  await touchPage.goto(URL, { waitUntil: 'domcontentloaded' });
-  const loaded = await touchPage.waitForSelector('#menu:not(.hidden)', { timeout: 8000 }).then(() => true).catch(() => false);
+  // Generous timeout + one retry: under heavy host load the mobile-context
+  // navigation repeatedly starved past Playwright's 30s default in
+  // verification (desktop flow unaffected), while idle runs pass instantly.
+  try {
+    await touchPage.goto(URL, { waitUntil: 'domcontentloaded', timeout: 60000 });
+  } catch {
+    warnings.push('mobile navigation timed out once; retrying');
+    await touchPage.goto(URL, { waitUntil: 'domcontentloaded', timeout: 60000 });
+  }
+  const loaded = await touchPage.waitForSelector('#menu:not(.hidden)', { timeout: 15000 }).then(() => true).catch(() => false);
   let touchVisible = false;
   if (loaded) {
     await touchPage.evaluate(() => document.getElementById('playBtn').click());

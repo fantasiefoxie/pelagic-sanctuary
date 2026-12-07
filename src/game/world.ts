@@ -70,12 +70,14 @@ interface KenneyPropSpec {
   clones: number;
 }
 
-// Clone counts total 26 rocks + 18 plants when every prototype loads.
+// Clone counts total 19 rocks + 18 plants when every prototype loads. The
+// cliff_* pieces are deliberately excluded: in close-up they read as flat
+// brown slabs/boards half-buried in the seabed, not rocks (verified by
+// screenshot probe after the first ship). Their files stay in public/assets
+// (documented in ASSETS.md) but are no longer scattered.
 const KENNEY_PROP_SPECS: readonly KenneyPropSpec[] = [
-  { name: 'ground_riverRocks', kind: 'rock', clones: 7 },
-  { name: 'cliff_rock', kind: 'rock', clones: 7 },
-  { name: 'cliff_large_rock', kind: 'rock', clones: 6 },
-  { name: 'rock_largeA', kind: 'rock', clones: 6 },
+  { name: 'ground_riverRocks', kind: 'rock', clones: 10 },
+  { name: 'rock_largeA', kind: 'rock', clones: 9 },
   { name: 'plant_bush', kind: 'plant', clones: 9 },
   { name: 'plant_bushLarge', kind: 'plant', clones: 9 },
 ];
@@ -1005,7 +1007,7 @@ export class OceanWorld {
           x,
           z,
           yaw: rng.range(0, Math.PI * 2),
-          target: spec.kind === 'rock' ? rng.range(2.5, 6) : rng.range(1.5, 3.5),
+          target: spec.kind === 'rock' ? rng.range(2.5, 6) : rng.range(1.2, 2.8),
         });
       }
       return { spec, placements };
@@ -1078,6 +1080,33 @@ export class OceanWorld {
     fish.group.rotation.z = 0;
   }
 
+  /** Diagnostic snapshot of the ambient GLB fish (used by the audit hook/tests). */
+  ambientFishSnapshot(): Array<{
+    slug: string;
+    loaded: boolean;
+    length: number;
+    centre: [number, number, number];
+    position: [number, number, number];
+    radius: number;
+    /** Unit tangent direction of travel on the swim circle (model-independent). */
+    velocity: [number, number];
+  }> {
+    return this.fishes.map((fish) => {
+      const vx = -Math.sin(fish.angle) * fish.signedAngularSpeed;
+      const vz = Math.cos(fish.angle) * fish.signedAngularSpeed;
+      const sp = Math.hypot(vx, vz) || 1;
+      return {
+        slug: fish.slug,
+        loaded: fish.loaded,
+        length: fish.length,
+        centre: [fish.centre.x, fish.centre.y, fish.centre.z],
+        position: [fish.group.position.x, fish.group.position.y, fish.group.position.z],
+        radius: fish.radius,
+        velocity: [vx / sp, vz / sp],
+      };
+    });
+  }
+
   private updateAmbientFish(motionDt: number, playerPosition: THREE.Vector3): void {
     for (const fish of this.fishes) {
       if (!fish.loaded) continue;
@@ -1130,14 +1159,32 @@ export class OceanWorld {
       const holder = new THREE.Group();
       // clone() shares geometry/materials with the prototype by default.
       const inner = prototype.clone(true);
+      if (plan.spec.kind === 'plant') {
+        // Kenney bush vertex colours render bright mint underwater; clone the
+        // materials (dispose collects them from propsGroup) and multiply the
+        // colour toward deep sea-green so they sit in the scene palette.
+        const tint = new THREE.Color(0.38, 0.72, 0.58);
+        inner.traverse((object) => {
+          const mesh = object as THREE.Mesh;
+          const material = mesh.material as THREE.Material | THREE.Material[] | undefined;
+          if (material && !Array.isArray(material) && 'color' in material) {
+            const cloned = material.clone() as THREE.MeshStandardMaterial;
+            cloned.color.multiply(tint);
+            mesh.material = cloned;
+          }
+        });
+      }
       // Centre x/z on the Box3 centre and rest the Box3 bottom on the holder
-      // origin (holder is then sunk 8% of the scaled height into the seabed).
+      // origin. Rocks are sunk 28% of their scaled height so flat river-rock
+      // clusters nestle into the seabed instead of reading as paving slabs;
+      // plants sit nearly on top (8%).
       inner.position.set(-center.x, -box.min.y, -center.z);
       holder.add(inner);
       holder.scale.setScalar(scale);
       holder.rotation.y = placement.yaw;
       const floorY = this.seabedAt(placement.x, placement.z);
-      holder.position.set(placement.x, floorY - 0.08 * size.y * scale, placement.z);
+      const sink = plan.spec.kind === 'rock' ? 0.28 : 0.08;
+      holder.position.set(placement.x, floorY - sink * size.y * scale, placement.z);
       this.propsGroup.add(holder);
     }
   }

@@ -180,10 +180,15 @@ export class AudioEngine {
       source.buffer = buffer;
       source.loop = true;
       const gain = ctx.createGain();
-      // ~0.5 of the music bus level before the bus gain itself is applied.
-      // Modulated ±0.08 by a slow LFO below for a breathing swell.
+      // The recording measures only -39.1 dBFS RMS (peak -13.1), so it needs
+      // make-up gain. Runtime volume defaults are 1/1/1 (main.ts overwrites
+      // the HTML slider presets), so at defaults the chain is oceanGain x
+      // music bus 0.5 x master 0.55: gain 3.3 lands the loop at ~-40 dBFS RMS
+      // (peak ~-14 dBFS), ~3x the synth wash, with headroom even at threat
+      // intensity 1.6 (solo peak <0.4 linear before the wet return).
+      // Modulated ±15% by a slow LFO below for a breathing swell.
       gain.gain.setValueAtTime(0.0001, ctx.currentTime);
-      gain.gain.linearRampToValueAtTime(0.5, ctx.currentTime + 2.5);
+      gain.gain.linearRampToValueAtTime(3.3, ctx.currentTime + 2.5);
       source.connect(gain);
       gain.connect(this.music);
       source.start();
@@ -193,7 +198,7 @@ export class AudioEngine {
       const lfo = ctx.createOscillator();
       lfo.frequency.value = 0.07;
       const lfoGain = ctx.createGain();
-      lfoGain.gain.value = 0.08;
+      lfoGain.gain.value = 0.5;
       lfo.connect(lfoGain);
       lfoGain.connect(gain.gain);
       lfo.start();
@@ -360,7 +365,10 @@ export class AudioEngine {
       if (this.nextGurgleAt === 0) {
         this.nextGurgleAt = ctx.currentTime + 20 + Math.random() * 25;
       } else if (ctx.currentTime >= this.nextGurgleAt) {
-        this.playSample('gurgle', 0.15, 0.95 + Math.random() * 0.1);
+        // Gurgle measures -35.6 dBFS RMS; 1.6 into the sfx bus (x0.7 x master
+        // 0.55 at the 1/1/1 runtime defaults) makes it a soft audible texture
+        // at ~-40 dBFS RMS (was 0.15 = ~-60 dBFS, effectively inaudible).
+        this.playSample('gurgle', 1.6, 0.95 + Math.random() * 0.1);
         this.nextGurgleAt = ctx.currentTime + 20 + Math.random() * 25;
       }
     }
@@ -437,7 +445,7 @@ export class AudioEngine {
   ability(kind: string): void {
     this.sfxCount += 1;
     if (!this.sfx) return;
-    this.playSample('swirl', 0.22, 0.95 + Math.random() * 0.1);
+    this.playSample('swirl', 0.35, 0.95 + Math.random() * 0.1);
     const base = kind === 'shock' ? 160 : kind === 'glow' ? 520 : kind === 'sonar' ? 380 : 240;
     for (let i = 0; i < 4; i += 1) {
       this.tone(base * Math.pow(1.26, i), 0.5 + i * 0.1, i % 2 === 0 ? 'sine' : 'triangle', 0.045, base * 0.18, i * 0.055, this.sfx);
