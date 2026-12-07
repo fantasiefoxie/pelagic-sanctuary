@@ -26,7 +26,43 @@ function minimalPwa(): Plugin {
         icons: [{ src: './icon.svg', sizes: 'any', type: 'image/svg+xml', purpose: 'any maskable' }],
       };
       this.emitFile({ type: 'asset', fileName: 'manifest.webmanifest', source: JSON.stringify(manifest, null, 2) });
-      const sw = `const CACHE='${CACHE_NAME}';const FILES=${JSON.stringify(precache)};self.addEventListener('install',e=>{e.waitUntil(caches.open(CACHE).then(c=>c.addAll(FILES)).then(()=>self.skipWaiting()))});self.addEventListener('activate',e=>{e.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(k=>k!==CACHE).map(k=>caches.delete(k)))).then(()=>self.clients.claim()))});self.addEventListener('fetch',e=>{if(e.request.method!=='GET')return;e.respondWith(caches.match(e.request).then(r=>r||fetch(e.request).then(res=>{const copy=res.clone();caches.open(CACHE).then(c=>c.put(e.request,copy));return res}).catch(()=>caches.match('./index.html')))}));
+      // NOTE: keep this readable. The previous one-liner fetch handler had a
+      // paren miscount at its tail, so the generated sw.js failed to parse
+      // ("ServiceWorker script evaluation failed") and offline support never
+      // registered — verified with node --check on dist/sw.js.
+      const sw = `const CACHE = '${CACHE_NAME}';
+const FILES = ${JSON.stringify(precache)};
+self.addEventListener('install', (e) => {
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)).then(() => self.skipWaiting()));
+});
+self.addEventListener('activate', (e) => {
+  e.waitUntil(
+    caches.keys()
+      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
+      .then(() => self.clients.claim())
+  );
+});
+self.addEventListener('fetch', (e) => {
+  if (e.request.method !== 'GET') return;
+  e.respondWith(
+    (async () => {
+      // ignoreVary: preview/production static responses carry Vary: Origin,
+      // and precached entries were stored under a different Origin context,
+      // so a plain match misses every asset (verified in-browser).
+      const cached = await caches.match(e.request, { ignoreVary: true });
+      if (cached) return cached;
+      try {
+        const res = await fetch(e.request);
+        const copy = res.clone();
+        const cache = await caches.open(CACHE);
+        cache.put(e.request, copy);
+        return res;
+      } catch {
+        return caches.match('./index.html', { ignoreVary: true });
+      }
+    })()
+  );
+});
 `;
       this.emitFile({ type: 'asset', fileName: 'sw.js', source: sw });
     },

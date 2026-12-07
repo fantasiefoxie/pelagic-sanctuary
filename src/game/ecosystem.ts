@@ -89,6 +89,7 @@ export class Ecosystem {
   private catalog: CreatureDef[];
   private byZone: Record<Zone, CreatureDef[]>;
   private accumulator = 0;
+  private initialSpawns = 0;
   private scratch = new THREE.Object3D();
   // Reused steering/overlap scratches: each is written and fully consumed within
   // a single agent iteration and never stored/returned beyond it.
@@ -151,9 +152,9 @@ export class Ecosystem {
     return this.rng.pick(weighted.length > 0 ? weighted : pool.length > 0 ? pool : this.catalog);
   }
 
-  private spawnAgent(world: OceanWorld, player: Player): void {
+  private spawnAgent(world: OceanWorld, player: Player, minDistance = 55, maxDistance = 145): void {
     const angle = this.rng.range(0, Math.PI * 2);
-    const distance = this.rng.range(55, 145);
+    const distance = this.rng.range(minDistance, maxDistance);
     const x = player.position.x + Math.cos(angle) * distance;
     const z = player.position.z + Math.sin(angle) * distance;
     let def = this.pickDef(world, new THREE.Vector3(x, -30, z));
@@ -368,6 +369,15 @@ export class Ecosystem {
     const safeDt = Math.min(dt, 0.05);
     this.frameCount += 1;
     this.playerDuelCooldown = Math.max(0, this.playerDuelCooldown - safeDt);
+    // Seed an initial nearby population over the first frames: the steady-state
+    // trickle spawns one agent per 0.6s at 55-145m, which leaves the ocean
+    // visibly empty for the first minute (measured in QA: agents=0 at t+2s).
+    if (this.initialSpawns < 12) {
+      // One batch per update call, to spread the buildCreature cost.
+      const batch = Math.min(4, 12 - this.initialSpawns);
+      for (let i = 0; i < batch; i += 1) this.spawnAgent(world, player, 16, 65);
+      this.initialSpawns += batch;
+    }
     this.accumulator += safeDt;
     if (this.accumulator > 0.6 && this.agents.length < 30) {
       this.accumulator = 0;

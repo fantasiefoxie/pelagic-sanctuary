@@ -52,6 +52,18 @@ they are genuinely licence-clean and useful.
 - Smoke: mobile goto hardened (60s + one retry) after a load-induced timeout flake; reruns pass.
 - HDRI 0.4: close-ups show natural GLB colours, no bleaching — kept.
 
+## 5-star QA round (after ad84762)
+- Full gates: typecheck/build/smoke/playtest PASS; juice-audit --all PASS in 4 shards (199 creatures, 2587 checks, spriteIssues=0, failures=0; script gained --offset/--limit/--port sharding + progress logs because one invocation exceeds an hour under SwiftShader).
+- New committed battery scripts/qa-battery.mjs (npm run qa:battery): 30/30 PASS, zero console/page errors. Covers onboarding/settings persistence, menu ops, a11y invariants, loop actions, guide/album (IndexedDB), resize, SW offline, mobile touch incl. PHOTO.
+- Bugs found & fixed by the battery/probes:
+  1. Generated sw.js had a paren miscount in its fetch handler -> parse failure, SW never registered, offline broken since inception. Generator rewritten readably; dist/sw.js now passes node --check; offline reload serves menu and play works offline.
+  2. SW cache matches missed every asset due to Vary: Origin on static responses -> match with ignoreVary:true. Registration failures now console.warn instead of silent catch.
+  3. Ocean spawned empty (1 agent/0.6s at 55-145m): now seeds 12 agents at 16-65m over the first frames (measured agents=0 at t+2s -> 12 at t+0).
+  4. Phone-width HUD: centre objective stack overlapped bars panel + DOM buttons; compact layout now drops below panel (and rank line lifts clear of touch controls). Verified by screenshot.
+  5. startGame now hides the onboarding overlay (programmatic/autoplay starts could leave it covering touch controls).
+- Honest limits: frame-rate figures are SwiftShader (software GL) only; fun/balance still need a human session; juice --all remains slow (~15-20s/creature) even sharded.
+- Verifier round (on this diff) BLOCKED on one major: qa-battery never set a nonzero exit code. Fixed (finally block sets exitCode=1 on any failed check/collected error; proven both ways — injected-failure copy exits 1, clean battery exits 0 at 30/30), plus its two nits (ecosystem while->if, juice argValue NaN guard). Smoke re-passed after all fixes.
+
 ## Rules
 - No file edits while final verification is in flight.
 - Every external asset has source+licence in public/ASSETS.md.

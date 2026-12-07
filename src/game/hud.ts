@@ -254,7 +254,10 @@ export class Hud {
     }
 
     ctx.textAlign = 'center';
-    let centreY = full && compact ? inset + 202 : inset + 20;
+    // On narrow screens the centred stack must drop below the bars panel
+    // (and, in full mode, below the minimap): at y=inset+20 its lines ran
+    // across both the panel and the DOM icon buttons at phone widths.
+    let centreY = full && compact ? inset + 202 : compact ? inset + panelH + 24 : inset + 20;
     ctx.fillStyle = '#e9c893';
     ctx.font = '800 12px "Trebuchet MS", sans-serif';
     ctx.fillText(state.objective.toUpperCase(), w / 2, centreY);
@@ -345,7 +348,9 @@ export class Hud {
       ctx.fillStyle = 'rgba(246,241,226,0.6)';
       ctx.font = '10px "Trebuchet MS", sans-serif';
       const growth = clamp01(state.player.growth / state.growthGoal);
-      ctx.fillText(`RANK ${state.masteryRank} · ${state.xp} XP · GROWTH ${Math.round(growth * 100)}% · ${state.discovered}/${state.total} DISCOVERED`, w / 2, h - inset - 8);
+      // On compact screens lift the rank line clear of the touch stick/buttons.
+      const rankY = compact ? h - inset - 132 : h - inset - 8;
+      ctx.fillText(`RANK ${state.masteryRank} · ${state.xp} XP · GROWTH ${Math.round(growth * 100)}% · ${state.discovered}/${state.total} DISCOVERED`, w / 2, rankY);
     }
 
     if (state.nearby.length > 0 && full && !compact) {

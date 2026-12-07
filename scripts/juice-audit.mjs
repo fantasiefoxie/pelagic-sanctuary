@@ -5,7 +5,16 @@ import os from 'node:os';
 import path from 'node:path';
 import { chromium } from 'playwright';
 
-const PORT = 4176;
+const argValue = (name) => {
+  const hit = process.argv.find((a) => a.startsWith(`${name}=`));
+  if (!hit) return undefined;
+  const value = Number(hit.split('=')[1]);
+  return Number.isFinite(value) ? value : undefined;
+};
+// Sharding (--offset/--limit/--port) lets verify:full run as sequential
+// checkpoints (or parallel shards on separate ports) instead of one
+// hour-plus invocation under SwiftShader (~20s per creature).
+const PORT = argValue('--port') ?? 4176;
 const URL = `http://127.0.0.1:${PORT}/?debug=juice`;
 // Cross-platform scratch dir (the old hardcoded '/tmp/opencode' does not exist on Windows).
 const OUT_DIR = path.join(os.tmpdir(), 'pelagic-verification');
@@ -66,14 +75,19 @@ try {
   for (const creature of creatures) {
     if (!seenBodies.has(creature.body)) { seenBodies.add(creature.body); representative.push(creature); }
   }
-  const targets = ALL ? creatures : representative;
+  const offset = argValue('--offset') ?? 0;
+  const limit = argValue('--limit') ?? Number.POSITIVE_INFINITY;
+  const targets = ALL ? creatures.slice(offset, offset + limit) : representative;
 
   const actions = ['swim', 'turn', 'boost', 'eat', 'call', 'bond', 'bio', 'photo', 'ascend', 'descend', 'look', 'guide', 'pause'];
   const failures = [];
   let checks = 0;
 
   for (const [index, creature] of targets.entries()) {
-    if (index > 0 && index % 25 === 0) page = await openPage();
+    if (index > 0 && index % 25 === 0) {
+      console.log(`juice-audit: ${index}/${targets.length} creatures done (${failures.length} failures so far)`);
+      page = await openPage();
+    }
     await page.evaluate((id) => window.__pelagicAudit.start(id), creature.id);
     await sleep(120);
     await page.evaluate(() => window.__pelagicAudit.npc());
@@ -121,7 +135,7 @@ try {
 
   const report = {
     timestamp: new Date().toISOString(),
-    mode: ALL ? 'all-creatures' : `representative-${representative.length}-body-plans`,
+    mode: ALL ? `all-creatures offset=${offset} limit=${targets.length} port=${PORT}` : `representative-${representative.length}-body-plans`,
     creaturesChecked: targets.length,
     actionsChecked: actions.length,
     checks,

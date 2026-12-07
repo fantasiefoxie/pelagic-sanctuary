@@ -949,6 +949,7 @@ function startGame(def: CreatureDef, seedOverride?: number, progress?: { growth:
   ui.hideMenu();
   ui.hidePause();
   ui.hideGuide();
+  onboarding.classList.add('hidden');
   const coarse = window.matchMedia('(hover: none) and (pointer: coarse)').matches;
   input.setTouchVisible(coarse);
   guideBtn.classList.remove('hidden');
@@ -1642,7 +1643,8 @@ disposables.listen(window, 'pagehide', (() => {
 
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {
   window.addEventListener('load', () => {
-    void navigator.serviceWorker.register(new URL('sw.js', document.baseURI).href).catch(() => undefined);
+    void navigator.serviceWorker.register(new URL('sw.js', document.baseURI).href)
+      .catch((error: unknown) => console.warn('[pelagic] service worker registration failed', error));
   });
 }
 
