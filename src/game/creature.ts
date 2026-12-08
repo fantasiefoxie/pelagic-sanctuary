@@ -37,7 +37,7 @@ const UNIT_CONE = new THREE.ConeGeometry(1, 1, 5, 1);
 const SHARED_GEOMETRIES = new Set<THREE.BufferGeometry>([UNIT_SPHERE, UNIT_CONE]);
 const spriteMaterials = new Map<string, THREE.SpriteMaterial>();
 const spriteRigs = new Set<{ rig: CreatureRig; sprite: THREE.Sprite }>();
-let spriteMode = true;
+let spriteMode = false;
 const warnedSpriteBodies = new Set<string>();
 
 function pixelSpriteUrl(body: string): string {
@@ -436,6 +436,16 @@ export function buildCreature(def: CreatureDef): CreatureRig {
       visual.rotation.y += bank * 0.1;
       // Boost surge along the body axis; identical to before below motion 0.72.
       visual.scale.set(pulseX * (1 + boost * 0.05), pulseY * (1 - boost * 0.02), pulseZ * (1 - boost * 0.02));
+      if (spriteMode) {
+        // Animate the billboard itself: bob + screen-plane waggle (SpriteMaterial
+        // rotation) + squash-and-stretch on the swim beat. Without this the
+        // sprite was a static plate while the hidden rig animated invisibly.
+        const aspect = cachedSpriteAspect || 1.4;
+        const beat = Math.sin(t * 7 * effort);
+        sprite.position.y = Math.sin(t * 7 * effort - 0.7) * 0.05 * (0.35 + motion);
+        spriteMat.rotation = beat * 0.07 * (0.3 + motion + boost * 0.5);
+        sprite.scale.set(span * pulseX * (1 + beat * 0.03), (span / aspect) * pulseY * (1 - beat * 0.02), 1);
+      }
       applySpriteScale();
     },
     setSpriteMode(enabled: boolean): void {
