@@ -71,9 +71,11 @@ function spriteMaterial(body: string): THREE.SpriteMaterial {
   });
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.magFilter = THREE.NearestFilter;
-  // Mipmapped minification: plain NearestFilter shimmered/dropped pixels at
-  // range, making distant sprites look holey instead of solid.
-  texture.minFilter = THREE.NearestMipmapLinearFilter;
+  // No mipmaps: alpha-averaged mips + alphaTest discarded thin features
+  // (fins/tails) at range, making sprites look disjointed. NearestFilter
+  // keeps every authored pixel (aliased, but whole).
+  texture.minFilter = THREE.NearestFilter;
+  texture.generateMipmaps = false;
   // fog:false + toneMapped:false keep the authored pixel palette solid and
   // saturated at any distance (fog/ACES washed sprites toward the water).
   const material = new THREE.SpriteMaterial({ map: texture, transparent: false, alphaTest: 0.5, depthTest: true, depthWrite: true, fog: false, toneMapped: false });
@@ -211,6 +213,9 @@ export function buildCreature(def: CreatureDef): CreatureRig {
   const bodyMat = makeMaterial(colors[0], def.traits.includes('bioluminescent') ? 0.25 : 0);
   const bellyMat = makeMaterial(colors[1]);
   const accentMat = makeMaterial(colors[2], def.traits.includes('bioluminescent') ? 0.35 : 0);
+  // Fins/tails use a body-blended tone so appendages read as one creature
+  // instead of contrasting detached parts.
+  const finMat = makeMaterial(`#${new THREE.Color(colors[0]).lerp(new THREE.Color(colors[2]), 0.45).getHexString()}`);
   const eyeMat = new THREE.MeshStandardMaterial({ color: '#f7f4e8', roughness: 0.4, emissive: '#33474b', emissiveIntensity: 0.18 });
   const pupilMat = new THREE.MeshStandardMaterial({ color: '#15252c', roughness: 0.25 });
   const glowMat = new THREE.MeshStandardMaterial({
@@ -221,7 +226,7 @@ export function buildCreature(def: CreatureDef): CreatureRig {
     opacity: 0.86,
     roughness: 0.4,
   });
-  const materials: THREE.Material[] = [bodyMat, bellyMat, accentMat, eyeMat, pupilMat, glowMat];
+  const materials: THREE.Material[] = [bodyMat, bellyMat, accentMat, finMat, eyeMat, pupilMat, glowMat];
   const parts: Parts = { visual, fins: [], wings: [], segments: [], arms: [], tentacles: [], legs: [], glow: [], bodyMeshes: [], phase: def.size * 0.7 };
 
   const eyes = (x: number, y: number, z: number, size: number): void => {
@@ -238,7 +243,7 @@ export function buildCreature(def: CreatureDef): CreatureRig {
     visual.add(mesh);
   };
 
-  buildBody(def, visual, parts, { bodyMat, bellyMat, accentMat, eyeMat, pupilMat, glowMat }, eyes, glowDot);
+  buildBody(def, visual, parts, { bodyMat, bellyMat, accentMat, finMat, eyeMat, pupilMat, glowMat }, eyes, glowDot);
   addBioAnatomy(visual, def, materials, parts, { bodyMat, bellyMat, accentMat }, glowDot, (x, yf, side) => bodySurface(def, x, yf, side));
 
   const glowBase = def.traits.includes('bioluminescent') ? 0.7 : 0.05;
@@ -568,6 +573,7 @@ interface Palette {
   bodyMat: THREE.MeshStandardMaterial;
   bellyMat: THREE.MeshStandardMaterial;
   accentMat: THREE.MeshStandardMaterial;
+  finMat: THREE.MeshStandardMaterial;
   eyeMat: THREE.Material;
   pupilMat: THREE.Material;
   glowMat: THREE.Material;
@@ -584,8 +590,15 @@ function buildBody(
   eyes: EyeFn,
   glowDot: GlowFn,
 ): void {
-  const { bodyMat, bellyMat, accentMat, eyeMat, glowMat } = palette;
+  const { bodyMat, bellyMat, accentMat, finMat, eyeMat, glowMat } = palette;
   const y = v(0, 0, 0);
+  // Solid ellipsoid fin: thick enough to read as one piece with the body
+  // from every angle (flat blade shapes looked detached edge-on).
+  const finMesh = (rx: number, ry: number, rz: number, position: THREE.Vector3, rotation?: THREE.Euler): THREE.Mesh => {
+    const mesh = ellipsoid(rx, ry, rz, finMat, position);
+    if (rotation) mesh.rotation.copy(rotation);
+    return mesh;
+  };
   const name = def.name.toLowerCase();
   const body = def.body;
 
@@ -601,16 +614,16 @@ function buildBody(
       const bodyMesh = hull(2.05, height, width, profile, bodyMat);
       visual.add(bodyMesh);
       parts.bodyMeshes.push(bodyMesh);
-      visual.add(hull(1.9, height * 0.42, width * 0.92, (u) => profile(u) * 0.72, bellyMat, v(0.04, -height * 0.22, 0)));
+      visual.add(hull(1.9, height * 0.42, width * 0.92, (u) => profile(u) * 0.8, bellyMat, v(0.04, -height * 0.12, 0)));
       const tail = new THREE.Group();
-      tail.position.set(-1.02, 0, 0);
-      tail.add(blade(0.38, long ? 0.58 : 0.74, accentMat, v(0, 0, 0), new THREE.Euler(0, Math.PI / 2, 0)));
-      tail.add(blade(0.38, long ? 0.58 : 0.74, accentMat, v(0, 0, 0), new THREE.Euler(0, -Math.PI / 2, 0)));
+      tail.position.set(-0.86, 0, 0);
+      tail.add(finMesh(long ? 0.42 : 0.5, long ? 0.26 : 0.3, 0.05, v(-0.3, 0.17, 0), new THREE.Euler(0, 0, -0.55)));
+      tail.add(finMesh(long ? 0.42 : 0.5, long ? 0.26 : 0.3, 0.05, v(-0.3, -0.17, 0), new THREE.Euler(0, 0, 0.55)));
       visual.add(tail);
       parts.tail = tail;
-      visual.add(blade(spiny ? 0.58 : 0.42, spiny ? 0.82 : 0.62, accentMat, v(-0.12, height * 0.9, 0), new THREE.Euler(0, 0, -0.2)));
-      const finA = blade(0.3, 0.5, accentMat, v(0.1, -height * 0.32, width * 0.95), new THREE.Euler(0.3, 0, 0.4));
-      const finB = blade(0.3, 0.5, accentMat, v(0.1, -height * 0.32, -width * 0.95), new THREE.Euler(-0.3, 0, 0.4));
+      visual.add(finMesh(spiny ? 0.5 : 0.42, spiny ? 0.34 : 0.28, 0.045, v(-0.12, height * 0.62, 0), new THREE.Euler(0, 0, -0.25)));
+      const finA = finMesh(0.34, 0.15, 0.04, v(0.08, -height * 0.3, width * 0.5), new THREE.Euler(0.3, -0.4, 0.35));
+      const finB = finMesh(0.34, 0.15, 0.04, v(0.08, -height * 0.3, -width * 0.5), new THREE.Euler(-0.3, 0.4, 0.35));
       visual.add(finA, finB);
       parts.fins.push(finA, finB);
       if (deep && /clownfish|angelfish|butterflyfish|damselfish/.test(name)) {
@@ -639,17 +652,17 @@ function buildBody(
       const bodyMesh = hull(3.0, bodyHeight, bodyWidth, sharkProfile, bodyMat);
       visual.add(bodyMesh);
       parts.bodyMeshes.push(bodyMesh);
-      visual.add(hull(2.8, 0.3, bodyWidth * 0.92, (u) => sharkProfile(u) * 0.6, bellyMat, v(0.05, -0.32, 0)));
+      visual.add(hull(2.8, 0.3, bodyWidth * 0.92, (u) => sharkProfile(u) * 0.6, bellyMat, v(0.05, -0.18, 0)));
       visual.add(cone(0.34, whaleShark ? 0.5 : 0.9, bodyMat, v(1.72, 0.03, 0), new THREE.Euler(0, 0, -Math.PI / 2)));
       const tail = new THREE.Group();
-      tail.position.set(-1.48, 0, 0);
-      tail.add(blade(0.55, thresher ? 2.0 : 1.1, accentMat, v(-0.12, 0.18, 0), new THREE.Euler(0, Math.PI / 2, 0)));
-      tail.add(blade(0.42, 0.7, accentMat, v(0, -0.1, 0), new THREE.Euler(0, -Math.PI / 2, 0)));
+      tail.position.set(-1.28, 0, 0);
+      tail.add(finMesh(thresher ? 1.05 : 0.62, thresher ? 0.34 : 0.4, 0.05, v(-0.34, 0.22, 0), new THREE.Euler(0, 0, -0.5)));
+      tail.add(finMesh(0.45, 0.3, 0.045, v(-0.26, -0.18, 0), new THREE.Euler(0, 0, 0.5)));
       visual.add(tail);
       parts.tail = tail;
-      visual.add(blade(0.5, 0.95, accentMat, v(-0.1, 0.44, 0), new THREE.Euler(0, 0, -0.16)));
+      visual.add(finMesh(0.5, 0.42, 0.05, v(-0.1, 0.3, 0), new THREE.Euler(0, 0, -0.2)));
       for (const side of [-1, 1]) {
-        const fin = blade(0.48, 1.15, accentMat, v(0.2, -0.28, side * 0.46), new THREE.Euler(side * 0.5, 0, 0.3));
+        const fin = finMesh(0.55, 0.18, 0.045, v(0.18, -0.26, side * 0.2), new THREE.Euler(side * 0.55, side * -0.35, 0.3));
         visual.add(fin);
         parts.fins.push(fin);
       }
@@ -865,7 +878,7 @@ function buildBody(
       visual.add(tail);
       parts.tail = tail;
       for (const side of [-1, 1]) {
-        const fin = blade(humpback ? 0.44 : 0.34, humpback ? 1.9 : blue ? 1.0 : 1.15, accentMat, v(0.16, -0.42, side * 0.62), new THREE.Euler(side * 0.8, 0, 0.2));
+        const fin = finMesh(humpback ? 0.85 : 0.5, 0.16, 0.05, v(0.16, -0.4, side * 0.38), new THREE.Euler(side * 0.4, side * 1.35, 0.15));
         visual.add(fin);
         parts.fins.push(fin);
       }
@@ -911,7 +924,7 @@ function buildBody(
         visual.add(blade(orca ? 0.42 : 0.3, orca ? 0.95 : 0.72, accentMat, v(dorsal.x, dorsal.y, 0), new THREE.Euler(0, 0, -0.35)));
       }
       for (const side of [-1, 1]) {
-        const fin = blade(orca ? 0.4 : 0.22, orca ? 1.05 : 0.7, accentMat, v(0.1, -0.24, side * (orca ? 0.48 : 0.38)), new THREE.Euler(side * 0.6, 0, 0.25));
+        const fin = finMesh(orca ? 0.48 : 0.34, 0.13, 0.04, v(0.1, -0.22, side * (orca ? 0.24 : 0.17)), new THREE.Euler(side * 0.55, side * -0.9, 0.3));
         visual.add(fin);
         parts.fins.push(fin);
       }
@@ -936,7 +949,7 @@ function buildBody(
       visual.add(ellipsoid(0.25, 0.22, 0.3, bellyMat, v(1.25, -0.05, 0)));
       for (const side of [-1, 1]) {
         visual.add(ellipsoid(0.28, 0.32, 0.2, bellyMat, v(0.82, 0.05, side * 0.34)));
-        const flipper = blade(0.25, 0.55, accentMat, v(-0.1, -0.18, side * 0.4), new THREE.Euler(side * 0.5, 0, 0.3));
+        const flipper = finMesh(0.3, 0.11, 0.04, v(-0.1, -0.16, side * 0.3), new THREE.Euler(side * 0.5, side * -0.5, 0.3));
         visual.add(flipper);
         parts.fins.push(flipper);
       }
@@ -970,7 +983,7 @@ function buildBody(
       visual.add(cone(0.12, 0.3, bellyMat, v(1.26, 0.02, 0), new THREE.Euler(0, 0, -Math.PI / 2)));
       for (const px of [0.5, -0.55]) {
         for (const side of [-1, 1]) {
-          const flipper = blade(0.24, 0.7, bodyMat, v(px, -0.1, side * 0.62), new THREE.Euler(side * 1.3, 0, 0));
+          const flipper = finMesh(0.4, 0.07, 0.17, v(px, -0.08, side * 0.5), new THREE.Euler(side * 0.9, 0, 0));
           visual.add(flipper);
           parts.fins.push(flipper);
         }
@@ -987,7 +1000,7 @@ function buildBody(
       parts.bodyMeshes.push(bodyMesh);
       visual.add(ellipsoid(0.3, 0.3, 0.25, bodyMat, v(0.2, 0.9, 0)));
       visual.add(tube([v(0.35, 0.86, 0), v(0.7, 0.8, 0)], 0.09, bellyMat, 5));
-      const fin = blade(0.22, 0.36, accentMat, v(-0.2, 0.2, 0.15), new THREE.Euler(0, 0, 0.5));
+      const fin = finMesh(0.16, 0.24, 0.04, v(-0.2, 0.2, 0.15), new THREE.Euler(0, 0, 0.5));
       visual.add(fin);
       parts.fins.push(fin);
       for (const side of [-1, 1]) {

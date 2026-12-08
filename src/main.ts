@@ -131,8 +131,9 @@ try {
 }
 const qualityLabel = (): string => `Quality: ${quality === 'high' ? 'High' : quality === 'low' ? 'Low' : 'Auto'}`;
 qualityBtn.textContent = qualityLabel();
-// Default to the animated 3D mesh rigs; the pixel-sprite billboard mode is
-// now opt-in ('sprites' in storage) and is itself animated (bob/waggle).
+// Default to the animated 3D mesh rigs (solid, whole, moving in 3D).
+// Pixel sprites remain available via the Art toggle ('sprites' in storage)
+// and are themselves animated (bob/waggle) and opaque.
 let spriteArt = false;
 try {
   spriteArt = localStorage.getItem('pelagic-art-mode') === 'sprites';
