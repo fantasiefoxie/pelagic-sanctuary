@@ -71,8 +71,12 @@ function spriteMaterial(body: string): THREE.SpriteMaterial {
   });
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.magFilter = THREE.NearestFilter;
-  texture.minFilter = THREE.NearestFilter;
-  const material = new THREE.SpriteMaterial({ map: texture, transparent: false, alphaTest: 0.5, depthTest: true, depthWrite: true });
+  // Mipmapped minification: plain NearestFilter shimmered/dropped pixels at
+  // range, making distant sprites look holey instead of solid.
+  texture.minFilter = THREE.NearestMipmapLinearFilter;
+  // fog:false + toneMapped:false keep the authored pixel palette solid and
+  // saturated at any distance (fog/ACES washed sprites toward the water).
+  const material = new THREE.SpriteMaterial({ map: texture, transparent: false, alphaTest: 0.5, depthTest: true, depthWrite: true, fog: false, toneMapped: false });
   material.userData.aspect = spriteAspect(body);
   spriteMaterials.set(body, material);
   return material;
@@ -272,8 +276,10 @@ export function buildCreature(def: CreatureDef): CreatureRig {
       spriteMat.alphaTest = transparent ? 0.02 : 0.5;
       spriteMat.needsUpdate = true;
     }
-    const brightness = 1 + spriteGlow * 0.22 + spriteAlert * 0.06;
-    spriteMat.color.setRGB(brightness, brightness - spriteAlert * 0.04, brightness - spriteAlert * 0.09);
+    // Keep the multiplier near 1: values up to 1.28 washed sprites pale
+    // (they read as translucent against the water).
+    const brightness = 1 + spriteGlow * 0.08 + spriteAlert * 0.03;
+    spriteMat.color.setRGB(brightness, brightness - spriteAlert * 0.02, brightness - spriteAlert * 0.05);
   };
   applySpriteScale();
   applySpriteState();
