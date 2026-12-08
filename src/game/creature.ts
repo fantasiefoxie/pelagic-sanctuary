@@ -705,7 +705,7 @@ function buildBody(
       visual.add(ellipsoid(0.58, 0.05, electric ? 0.74 : 0.56, bellyMat, v(0.08, -0.13, 0)));
       visual.add(cone(0.22, manta ? 0.4 : 0.62, bodyMat, v(0.92, 0, 0), new THREE.Euler(0, 0, -Math.PI / 2)));
       for (const side of [-1, 1]) {
-        const wing = blade(manta ? 1.55 : 1.2, manta ? 1.7 : 1.4, bodyMat, v(-0.12, 0, side * 0.26), new THREE.Euler(side * (manta ? 1.42 : 1.3), 0, 0.08));
+        const wing = finMesh(0.55, 0.05, manta ? 1.0 : 0.8, v(-0.12, 0, side * 0.55), new THREE.Euler(side * 0.25, 0, 0.08));
         visual.add(wing);
         parts.wings.push(wing);
       }
@@ -738,7 +738,7 @@ function buildBody(
       }
       const head = parts.segments[0];
       eyes(0.12, 0.08, 0.2, 0.07);
-      visual.add(blade(0.2, 0.5, accentMat, v(1.28, 0, 0), new THREE.Euler(0, Math.PI / 2, 0)));
+      visual.add(finMesh(0.2, 0.28, 0.04, v(1.3, 0.14, 0), new THREE.Euler(0, 0, -0.2)));
       head.rotation.z = 0.02;
       break;
     }
@@ -774,7 +774,7 @@ function buildBody(
       const mantle = new THREE.Group();
       mantle.add(cone(0.4, 1.5, bodyMat, v(-0.55, 0, 0), new THREE.Euler(0, 0, Math.PI / 2)));
       mantle.add(ellipsoid(0.4, 0.38, 0.38, bodyMat, v(0.1, 0, 0)));
-      for (const side of [-1, 1]) mantle.add(blade(0.35, 0.65, accentMat, v(-0.45, 0, side * 0.3), new THREE.Euler(side * 1.2, 0, 0)));
+      for (const side of [-1, 1]) mantle.add(finMesh(0.3, 0.36, 0.05, v(-0.42, 0, side * 0.3), new THREE.Euler(side * 1.2, 0, 0)));
       visual.add(mantle);
       parts.tail = mantle;
       for (let i = 0; i < 8; i += 1) {
@@ -804,7 +804,7 @@ function buildBody(
       for (let i = 0; i < 8; i += 1) {
         const angle = (i / 8) * Math.PI * 2;
         const arm = new THREE.Group();
-        arm.position.set(0.35, -0.15, 0);
+        arm.position.set(0.22, -0.2, 0);
         const points = [v(0, 0, 0), v(0.45, -0.15, Math.sin(angle) * 0.28), v(0.85, -0.35, Math.sin(angle) * 0.5), v(1.15, -0.55, Math.cos(angle) * 0.45)];
         arm.add(tube(points, 0.085, i % 2 === 0 ? bodyMat : accentMat, 11));
         for (let s = 1; s < points.length; s += 1) {
@@ -1112,7 +1112,7 @@ function buildBody(
       visual.add(ellipsoid(0.32, 0.3, 0.3, bodyMat, v(0.02, 0.65, 0)));
       visual.add(cone(0.12, 0.42, accentMat, v(0.35, 0.62, 0), new THREE.Euler(0, 0, -Math.PI / 2)));
       for (const side of [-1, 1]) {
-        const flipper = blade(0.22, 0.85, bodyMat, v(-0.05, 0.2, side * 0.38), new THREE.Euler(side * 0.5, 0, 0.1));
+        const flipper = finMesh(0.16, 0.42, 0.05, v(-0.05, -0.02, side * 0.34), new THREE.Euler(side * 0.35, 0, 0.25));
         visual.add(flipper);
         parts.fins.push(flipper);
         visual.add(ellipsoid(0.18, 0.08, 0.14, accentMat, v(0.18, -0.72, side * 0.2)));
