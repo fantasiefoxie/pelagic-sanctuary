@@ -17,7 +17,7 @@ import { playMotif, setMotifsMuted, setMotifsVolume, unlockMotifs } from './core
 import { Telemetry } from './core/telemetry';
 import { BIOLOGY, bioFeedback, bondGrowthBonus, electroreceptionRange, filterSpeedGate, senseBonus, triggeredBio } from './game/biology';
 import { auditSprites } from './game/auditor';
-import { buildCreature, setCreatureSpriteMode } from './game/creature';
+import { auditCreatureRig, buildCreature, setCreatureSpriteMode } from './game/creature';
 import { deletePhoto, listPhotos, listProgress, loadMutedPref, loadOffspring, loadProfile, loadProgress, saveMutedPref, saveOffspring, savePhoto, saveProfile, saveProgress } from './core/persistence';
 import { loadLangPref, saveLangPref, translate, type Lang } from './core/i18n';
 import gsap from 'gsap';
@@ -2301,6 +2301,7 @@ interface PelagicAuditApi {
   teleport(x: number, y: number, z: number): boolean;
   sprites(): Array<{ id: string; name: string; body: string; issue: string }>;
   runSelfTests(): Record<string, { pass: boolean; detail?: string }>;
+  rigAudit(): Array<{ id: string; name: string; body: string; detached: string[] }>;
 }
 
 const auditActions: Record<string, Partial<InputFrame>> = {
@@ -2399,6 +2400,7 @@ const auditApi: PelagicAuditApi = {
   fish: () => world?.ambientFishSnapshot() ?? [],
   teleport: (x, y, z) => teleportPlayer(x, y, z),
   sprites: () => auditSprites(catalog.creatures),
+  rigAudit: () => catalog.creatures.map((def) => auditCreatureRig(def)).filter((issue): issue is NonNullable<typeof issue> => issue !== null),
   runSelfTests: () => {
     const ids = catalog.creatures.map((creature) => creature.id);
     const unique = new Set(ids).size;

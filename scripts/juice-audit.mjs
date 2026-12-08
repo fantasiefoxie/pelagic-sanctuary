@@ -69,6 +69,9 @@ try {
   let page = await openPage();
 
   const spriteIssues = await page.evaluate(() => window.__pelagicAudit.sprites());
+  // Geometry connectivity: every part of every rig must touch the body
+  // component (catches floating fins/eyes/decorations across all 199).
+  const rigIssues = await page.evaluate(() => window.__pelagicAudit.rigAudit());
   const creatures = await page.evaluate(() => window.__pelagicAudit.list());
   const representative = [];
   const seenBodies = new Set();
@@ -140,16 +143,17 @@ try {
     actionsChecked: actions.length,
     checks,
     spriteIssues,
+    rigIssues,
     failures,
   };
   writeFileSync(REPORT_PATH, JSON.stringify(report, null, 2));
   console.log(JSON.stringify({
     mode: report.mode, creatures: report.creaturesChecked, checks,
-    spriteIssues: spriteIssues.length, failures: failures.length,
+    spriteIssues: spriteIssues.length, rigIssues: rigIssues.length, failures: failures.length,
     firstFailures: failures.slice(0, 8).map((f) => `${f.name}/${f.action}: ${f.issues.join(', ')}`),
     report: REPORT_PATH,
   }, null, 2));
-  if (spriteIssues.length > 0 || failures.length > 0) process.exitCode = 1;
+  if (spriteIssues.length > 0 || rigIssues.length > 0 || failures.length > 0) process.exitCode = 1;
 } catch (error) {
   console.error(error);
   process.exitCode = 1;

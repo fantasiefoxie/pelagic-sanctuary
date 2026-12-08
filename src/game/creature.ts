@@ -215,7 +215,7 @@ export function buildCreature(def: CreatureDef): CreatureRig {
   const accentMat = makeMaterial(colors[2], def.traits.includes('bioluminescent') ? 0.35 : 0);
   // Fins/tails use a body-blended tone so appendages read as one creature
   // instead of contrasting detached parts.
-  const finMat = makeMaterial(`#${new THREE.Color(colors[0]).lerp(new THREE.Color(colors[2]), 0.45).getHexString()}`);
+  const finMat = makeMaterial(`#${new THREE.Color(colors[0]).lerp(new THREE.Color(colors[2]), 0.32).getHexString()}`);
   const eyeMat = new THREE.MeshStandardMaterial({ color: '#f7f4e8', roughness: 0.4, emissive: '#33474b', emissiveIntensity: 0.18 });
   const pupilMat = new THREE.MeshStandardMaterial({ color: '#15252c', roughness: 0.25 });
   const glowMat = new THREE.MeshStandardMaterial({
@@ -479,6 +479,70 @@ export function buildCreature(def: CreatureDef): CreatureRig {
   return rig;
 }
 
+export interface RigAuditIssue {
+  id: string;
+  name: string;
+  body: string;
+  detached: string[];
+}
+
+/**
+ * Connectivity audit: every mesh in the visual rig must intersect (within a
+ * small tolerance) the largest connected component (the body). Parts that
+ * float free of the body — detached fins, eyes, glow dots — are reported.
+ * Used by the audit hook to verify all 199 creatures stay whole.
+ */
+export function auditCreatureRig(def: CreatureDef): RigAuditIssue | null {
+  const rig = buildCreature(def);
+  try {
+    rig.root.updateMatrixWorld(true);
+    const meshes: Array<{ box: THREE.Box3; label: string }> = [];
+    rig.visual.traverse((object) => {
+      if (object instanceof THREE.Mesh) {
+        const box = new THREE.Box3().setFromObject(object, true);
+        if (!box.isEmpty()) {
+          const center = box.getCenter(new THREE.Vector3());
+          meshes.push({ box, label: `${object.geometry.type}@(${center.x.toFixed(2)},${center.y.toFixed(2)},${center.z.toFixed(2)})` });
+        }
+      }
+    });
+    if (meshes.length < 2) return null;
+    const parent = meshes.map((_, index) => index);
+    const find = (a: number): number => (parent[a] === a ? a : (parent[a] = find(parent[a])));
+    const expanded = meshes.map((mesh) => mesh.box.clone().expandByScalar(0.05));
+    for (let i = 0; i < meshes.length; i += 1) {
+      for (let j = i + 1; j < meshes.length; j += 1) {
+        if (expanded[i].intersectsBox(expanded[j])) parent[find(i)] = find(j);
+      }
+    }
+    const groups = new Map<number, number[]>();
+    meshes.forEach((_, index) => {
+      const rootIndex = find(index);
+      groups.set(rootIndex, [...(groups.get(rootIndex) ?? []), index]);
+    });
+    let mainRoot = -1;
+    let mainVolume = -1;
+    for (const [rootIndex, members] of groups) {
+      const volume = members.reduce((sum, index) => {
+        const size = new THREE.Vector3();
+        meshes[index].box.getSize(size);
+        return sum + size.x * size.y * size.z;
+      }, 0);
+      if (volume > mainVolume) {
+        mainVolume = volume;
+        mainRoot = rootIndex;
+      }
+    }
+    const detached: string[] = [];
+    for (const [rootIndex, members] of groups) {
+      if (rootIndex !== mainRoot) for (const index of members) detached.push(meshes[index].label);
+    }
+    return detached.length > 0 ? { id: def.id, name: def.name, body: def.body, detached } : null;
+  } finally {
+    rig.dispose();
+  }
+}
+
 function addBioAnatomy(
   visual: THREE.Group,
   def: CreatureDef,
@@ -491,8 +555,12 @@ function addBioAnatomy(
   const dark = new THREE.MeshStandardMaterial({ color: '#22323a', roughness: 0.85, flatShading: true });
   const pale = new THREE.MeshStandardMaterial({ color: '#dbe9e4', roughness: 0.7, flatShading: true });
   materials.push(dark, pale);
+  // surface() is exact only for hull bodies; tube/segment bodies (eel,
+  // seahorse, worm...) have no matching hull surface, so surface-based
+  // decorations would float free of them (rig-audit verified).
+  const hullBody = def.body === 'fish' || def.body === 'shark' || def.body === 'whale' || def.body === 'dolphin';
 
-  if (hasBio(def, 'electroreception')) {
+  if (hullBody && hasBio(def, 'electroreception')) {
     for (let i = 0; i < 6; i += 1) {
       const side = i % 2 === 0 ? 1 : -1;
       const porePos = surface(0.72 - i * 0.045, 0.02 + (i % 3) * 0.09, side);
@@ -500,24 +568,32 @@ function addBioAnatomy(
       visual.add(ellipsoid(0.035, 0.035, 0.02, dark, porePos));
     }
   }
-  if (hasBio(def, 'lateral_line')) {
+  if (hullBody && hasBio(def, 'lateral_line')) {
     for (const side of [-1, 1]) {
-      const line = [surface(-0.9, 0.1, side), surface(-0.2, 0.14, side), surface(0.65, 0.08, side)];
-      for (const point of line) point.z *= 1.05;
-      visual.add(tube(line, 0.014, dark, 10));
+      // Densely sampled along the hull so the line hugs the surface instead
+      // of cutting chords that sink in and poke out between sparse points.
+      const line: THREE.Vector3[] = [];
+      for (let i = 0; i <= 6; i += 1) {
+        const point = surface(-0.9 + i * 0.26, 0.1, side);
+        point.z *= 1.04;
+        line.push(point);
+      }
+      visual.add(tube(line, 0.014, dark, 16));
     }
   }
-  if (hasBio(def, 'chromatophores')) {
+  if (hullBody && hasBio(def, 'chromatophores')) {
     for (let i = 0; i < 12; i += 1) {
       const angle = (i / 12) * Math.PI * 2;
+      const side = Math.cos(angle) >= 0 ? 1 : -1;
       const cell = ellipsoid(0.07, 0.07, 0.03, i % 3 === 0 ? palette.accentMat : palette.bodyMat,
-        v(Math.cos(angle) * 0.55 - 0.1, Math.sin(angle) * 0.28, 0.34));
+        surface(Math.cos(angle) * 0.55 - 0.1, Math.sin(angle) * 0.8, side));
       visual.add(cell);
     }
   }
-  if (hasBio(def, 'venom') && def.body !== 'jelly') {
+  if (hullBody && hasBio(def, 'venom')) {
     for (let i = 0; i < 5; i += 1) {
-      visual.add(cone(0.05, 0.28, dark, v(-0.5 + i * 0.24, 0.48, 0), new THREE.Euler(0, 0, -0.2)));
+      const spineBase = surface(-0.5 + i * 0.24, 0.92, 1);
+      visual.add(cone(0.05, 0.28, dark, spineBase, new THREE.Euler(0, 0, -0.2)));
     }
   }
   if (hasBio(def, 'lure')) {
@@ -525,16 +601,25 @@ function addBioAnatomy(
     glowDot(v(1.08, 0.98, 0), 0.16);
   }
   if (hasBio(def, 'bioluminescence')) {
-    for (let i = 0; i < 7; i += 1) glowDot(v(-0.7 + i * 0.22, -0.26, 0.16), 0.045);
+    if (hullBody) {
+      for (let i = 0; i < 7; i += 1) {
+        glowDot(surface(-0.7 + i * 0.22, -0.35, i % 2 === 0 ? 1 : -1), 0.045);
+      }
+    } else if (parts.segments.length > 0) {
+      for (let i = 0; i < parts.segments.length; i += 2) {
+        const seg = parts.segments[i].position;
+        glowDot(v(seg.x, seg.y - 0.05, seg.z + 0.1), 0.045);
+      }
+    }
   }
-  if (hasBio(def, 'electric_organ')) {
+  if (hullBody && hasBio(def, 'electric_organ')) {
     for (const side of [-1, 1]) {
       const organPos = surface(-0.35, -0.06, side);
       organPos.z *= 1.04;
       visual.add(ellipsoid(0.38, 0.22, 0.08, dark, organPos));
     }
   }
-  if (hasBio(def, 'salt_glands')) {
+  if (hullBody && hasBio(def, 'salt_glands')) {
     for (const side of [-1, 1]) {
       const gland = surface(0.62, 0.14, side);
       gland.z *= 1.05;
@@ -555,14 +640,17 @@ function addBioAnatomy(
   if (hasBio(def, 'ink')) {
     visual.add(ellipsoid(0.14, 0.11, 0.12, dark, v(-0.72, -0.12, 0)));
   }
-  if (hasBio(def, 'ram_ventilation')) {
+  if (hullBody && hasBio(def, 'ram_ventilation')) {
+    // Gill slits as flush marks half-embedded in the hull surface. Tube
+    // versions either sank mid-slit (straight chord) or poked out past the
+    // silhouette as detached sticks ("gills out"); a squashed ellipsoid
+    // centred ON the surface reads as a slit from every angle.
     for (let i = 0; i < 5; i += 1) {
       for (const side of [-1, 1]) {
-        const top = surface(0.5 - i * 0.13, 0.12, side);
-        const bottom = surface(0.48 - i * 0.13, -0.26, side);
-        top.z *= 1.06;
-        bottom.z *= 1.06;
-        visual.add(tube([top, bottom], 0.012, dark, 4));
+        const pos = surface(0.47 - i * 0.13, -0.07, side);
+        const slit = ellipsoid(0.028, 0.13, 0.02, dark, pos);
+        slit.rotation.z = 0.25;
+        visual.add(slit);
       }
     }
   }
@@ -617,8 +705,8 @@ function buildBody(
       visual.add(hull(1.9, height * 0.42, width * 0.92, (u) => profile(u) * 0.8, bellyMat, v(0.04, -height * 0.12, 0)));
       const tail = new THREE.Group();
       tail.position.set(-0.86, 0, 0);
-      tail.add(finMesh(long ? 0.42 : 0.5, long ? 0.26 : 0.3, 0.05, v(-0.3, 0.17, 0), new THREE.Euler(0, 0, -0.55)));
-      tail.add(finMesh(long ? 0.42 : 0.5, long ? 0.26 : 0.3, 0.05, v(-0.3, -0.17, 0), new THREE.Euler(0, 0, 0.55)));
+      tail.add(finMesh(long ? 0.36 : 0.42, long ? 0.22 : 0.24, 0.05, v(-0.3, 0.17, 0), new THREE.Euler(0, 0, -0.55)));
+      tail.add(finMesh(long ? 0.36 : 0.42, long ? 0.22 : 0.24, 0.05, v(-0.3, -0.17, 0), new THREE.Euler(0, 0, 0.55)));
       visual.add(tail);
       parts.tail = tail;
       visual.add(finMesh(spiny ? 0.5 : 0.42, spiny ? 0.34 : 0.28, 0.045, v(-0.12, height * 0.62, 0), new THREE.Euler(0, 0, -0.25)));
@@ -656,8 +744,8 @@ function buildBody(
       visual.add(cone(0.34, whaleShark ? 0.5 : 0.9, bodyMat, v(1.72, 0.03, 0), new THREE.Euler(0, 0, -Math.PI / 2)));
       const tail = new THREE.Group();
       tail.position.set(-1.28, 0, 0);
-      tail.add(finMesh(thresher ? 1.05 : 0.62, thresher ? 0.34 : 0.4, 0.05, v(-0.34, 0.22, 0), new THREE.Euler(0, 0, -0.5)));
-      tail.add(finMesh(0.45, 0.3, 0.045, v(-0.26, -0.18, 0), new THREE.Euler(0, 0, 0.5)));
+      tail.add(finMesh(thresher ? 0.95 : 0.52, thresher ? 0.3 : 0.32, 0.05, v(-0.34, 0.22, 0), new THREE.Euler(0, 0, -0.5)));
+      tail.add(finMesh(0.38, 0.24, 0.045, v(-0.26, -0.18, 0), new THREE.Euler(0, 0, 0.5)));
       visual.add(tail);
       parts.tail = tail;
       visual.add(finMesh(0.5, 0.42, 0.05, v(-0.1, 0.3, 0), new THREE.Euler(0, 0, -0.2)));
